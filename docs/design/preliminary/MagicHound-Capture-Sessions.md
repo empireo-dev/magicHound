@@ -8,7 +8,7 @@ A capture session is a single research run. It can span multiple periods of reco
 
 The first live run uses the Windows client on the game's live service. MagicHound produces the recording during connection, login, and a short walk. Inspect what the client actually sends and receives, then use those observations to guide further classification. Gate is the initial decoding target.
 
-The source of authorized readable traffic for live runs and the way MagicHound selects a client or connection remain open. Verify the rest of the workflow with synthetic input before the first live run. [First milestone](MagicHound-Progress.md#first-milestone-for-gate)
+The first implementation selects a Windows capture adapter and a server TCP port. It tracks each matching TCP stream independently. A diagnostic producer can also feed already-readable bytes to the GUI or CLI. The source of authorized readable traffic for the protected part of the live game session remains open. The synthetic loopback run verifies capture, classification, recording, and review. [First milestone](MagicHound-Progress.md#first-milestone-for-gate)
 
 ## Tracking and recording
 

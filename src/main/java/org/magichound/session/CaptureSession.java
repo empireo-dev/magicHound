@@ -1,0 +1,195 @@
+package org.magichound.session;
+
+import org.magichound.catalog.MessageCatalog;
+import org.magichound.gate.*;
+import org.magichound.input.InputChunk;
+
+import java.io.*;
+import java.nio.file.Path;
+import java.sql.SQLException;
+import java.util.*;
+
+/** Owns one ordered research run. The caller serializes input chunks and operator actions. */
+public final class CaptureSession implements AutoCloseable {
+    private record Stream(String connection, Direction direction) {}
+
+    public record Inspection(byte[] frame, DecodedMessage decoded) {}
+
+    public record Update(List<MessageRow> added, List<Long> removed) {}
+
+    private final SessionStore store;
+    private final GateDecoder decoder;
+    private final Set<String> tags = new TreeSet<>();
+    private final Map<Stream, GateFrameReader> readers = new HashMap<>();
+    private final Map<String, GateConnectionContext> contexts = new HashMap<>();
+    private final LiveHistory live =
+            new LiveHistory(Math.min(2L << 30, Runtime.getRuntime().maxMemory() / 8));
+    private long sequence;
+    private boolean tracking = true;
+    private boolean recording;
+    public String notice = "";
+    public DashboardPreset preset;
+
+    public CaptureSession(MessageCatalog catalog, SessionStore store, DashboardPreset preset)
+            throws SQLException {
+        this.store = store;
+        this.preset = preset;
+        decoder = new GateDecoder(catalog);
+        sequence = store.lastSequence();
+        catalog.types().forEach(t -> tags.add(t.tag()));
+        for (var d : Direction.values()) {
+            tags.add(d.catalogName + "::Gate::Unknowns");
+            tags.add(d.catalogName + "::Gate::Failed");
+        }
+    }
+
+    public Set<String> tags() {
+        return Collections.unmodifiableSet(tags);
+    }
+
+    public List<MessageRow> recordedRows() throws SQLException {
+        return store.rows();
+    }
+
+    public boolean tracking() {
+        return tracking;
+    }
+
+    public boolean recording() {
+        return recording;
+    }
+
+    public long size() throws IOException {
+        return store.size();
+    }
+
+    public void recording(boolean on) throws SQLException {
+        if (on == recording) return;
+        store.event(sequence, on ? "record" : "pause", null);
+        recording = on;
+        if (on) tracking = true;
+    }
+
+    public void tracking(boolean on) throws SQLException {
+        if (!on) recording(false);
+        tracking = on;
+    }
+
+    public void applyPreset(DashboardPreset next) throws SQLException {
+        var previous = preset;
+        var changes = new LinkedHashMap<String, Boolean>();
+        for (var tag : tags) {
+            if (previous.recorded(tag) != next.recorded(tag)) changes.put(tag, next.recorded(tag));
+        }
+        store.selectionEvents(sequence, changes);
+        preset = next;
+    }
+
+    public void save(Path file) throws IOException {
+        store.save(file, preset);
+    }
+
+    public Update accept(InputChunk chunk) throws IOException, SQLException {
+        var stream = new Stream(chunk.connection(), chunk.direction());
+        var reader = readers.computeIfAbsent(stream, unused -> new GateFrameReader());
+        var added = new ArrayList<MessageRow>();
+        var removed = new ArrayList<Long>();
+        reader.accept(
+                chunk.bytes(),
+                frame -> {
+                    var context =
+                            contexts.getOrDefault(
+                                    chunk.connection(), GateConnectionContext.empty());
+                    var detail = decoder.decode(chunk.direction(), frame, context);
+                    contexts.put(chunk.connection(), detail.nextContext());
+                    String tag = detail.tag(chunk.direction());
+                    sequence++;
+                    if (!tracking || !preset.tracked(tag)) return;
+                    boolean write = recording && preset.recorded(tag);
+                    var row =
+                            new MessageRow(
+                                    sequence,
+                                    chunk.time(),
+                                    chunk.connection(),
+                                    chunk.direction(),
+                                    detail.type() == null ? null : detail.type().id(),
+                                    tag,
+                                    detail.label(),
+                                    detail.summary(),
+                                    write,
+                                    false);
+                    if (write) {
+                        try {
+                            store.append(row, frame, context);
+                        } catch (SQLException ex) {
+                            if (ex.getErrorCode() != 13) throw ex;
+                            recording = false;
+                            notice = "Recording stopped at the database size limit";
+                            write = false;
+                            row =
+                                    new MessageRow(
+                                            sequence,
+                                            chunk.time(),
+                                            chunk.connection(),
+                                            chunk.direction(),
+                                            detail.type() == null ? null : detail.type().id(),
+                                            tag,
+                                            detail.label(),
+                                            detail.summary(),
+                                            false,
+                                            false);
+                        }
+                    }
+                    if (!write) {
+                        removed.addAll(
+                                live.add(
+                                        sequence,
+                                        new SessionStore.SavedFrame(frame, context),
+                                        detail));
+                    }
+                    added.add(row);
+                });
+        return new Update(added, removed);
+    }
+
+    public void finishInput() throws EOFException {
+        try {
+            for (var reader : readers.values()) reader.finish();
+        } finally {
+            readers.clear();
+            contexts.clear();
+        }
+    }
+
+    public Inspection inspect(MessageRow row) throws SQLException {
+        var cached = row.recorded() ? null : live.get(row.sequence());
+        var frame =
+                row.recorded()
+                        ? store.frame(row.sequence())
+                        : cached == null ? null : cached.frame();
+        if (frame == null) throw new SQLException("Live frame has expired");
+        var result =
+                cached != null && cached.detail() != null
+                        ? cached.detail()
+                        : decoder.decode(row.direction(), frame.bytes(), frame.context());
+        var refreshed = row.interpreted(result);
+        if (row.recorded() && !refreshed.equals(row)) store.refresh(refreshed);
+        return new Inspection(frame.bytes(), result);
+    }
+
+    public void pin(long sequence) {
+        live.pin(sequence);
+    }
+
+    public List<Long> release(long sequence) {
+        return live.release(sequence);
+    }
+
+    public List<Long> pauses() throws SQLException {
+        return store.pauses();
+    }
+
+    public void close() throws SQLException {
+        store.close();
+    }
+}

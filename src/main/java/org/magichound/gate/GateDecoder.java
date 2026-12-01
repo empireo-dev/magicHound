@@ -1,0 +1,184 @@
+package org.magichound.gate;
+
+import com.google.gson.JsonPrimitive;
+import com.google.protobuf.ByteString;
+import com.google.protobuf.DynamicMessage;
+import com.google.protobuf.Message;
+
+import org.magichound.catalog.MessageCatalog;
+import org.msgpack.value.*;
+
+import java.io.*;
+import java.nio.*;
+import java.util.*;
+
+public final class GateDecoder {
+    private final MessageCatalog catalog;
+    private final RpcNames names;
+
+    public GateDecoder(MessageCatalog catalog) {
+        this.catalog = catalog;
+        names = new RpcNames(catalog);
+    }
+
+    private static Object field(Message message, String name) {
+        return message.getField(message.getDescriptorForType().findFieldByName(name));
+    }
+
+    private static ByteString bytes(Message message, String name) {
+        return (ByteString) field(message, name);
+    }
+
+    public DecodedMessage decode(Direction direction, byte[] frame, GateConnectionContext context) {
+        var in = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
+        int ordinal = -1;
+        String opName = "Frame",
+                method = null,
+                selector = null,
+                target = null,
+                payload = null,
+                failure = null;
+        DynamicMessage body = null;
+        MessageCatalog.Type type = null;
+        Map<String, String> args = new LinkedHashMap<>();
+        try {
+            if (frame.length < 6 || in.getInt() != frame.length - 4)
+                throw new IOException("Invalid frame length");
+            ordinal = Short.toUnsignedInt(in.getShort());
+            var op = catalog.operation(direction, ordinal);
+            opName = "Operation " + ordinal;
+            if (op != null) {
+                opName = op.name();
+                body =
+                        DynamicMessage.parseFrom(
+                                catalog.descriptor(op.body()),
+                                ByteString.copyFrom(frame, 6, frame.length - 6));
+                type = catalog.setup(direction, opName);
+                Object input = body;
+                switch (opName) {
+                    case "create_entity", "destroy_entity" -> {
+                        String id = HexFormat.of().formatHex(bytes(body, "id").toByteArray());
+                        String entity = null;
+                        if (opName.equals("create_entity")) {
+                            entity = bytes((Message) field(body, "type"), "md5").toStringUtf8();
+                        }
+                        target =
+                                id
+                                        + " "
+                                        + (entity != null
+                                                ? entity
+                                                : context.entities().getOrDefault(id, ""));
+                        context = context.entity(id, entity);
+                        if (entity != null && !bytes(body, "info").isEmpty())
+                            payload =
+                                    PackedValues.render(
+                                            PackedValues.decode(bytes(body, "info").toByteArray()));
+                    }
+                    case "entity_message" -> {
+                        String id = HexFormat.of().formatHex(bytes(body, "id").toByteArray());
+                        int alias = (int) field(body, "localid");
+                        if (!id.isEmpty() && alias > 0) context = context.alias(alias, id);
+                        if (id.isEmpty())
+                            id = context.aliases().getOrDefault(alias, "alias " + alias);
+                        target = context.entities().getOrDefault(id, "Unknown entity") + " · " + id;
+                        var ref = (Message) field(body, "method");
+                        int index = (int) field(ref, "index");
+                        method =
+                                index >= 0
+                                        ? names.resolve(
+                                                direction, context.salts().get(direction), index)
+                                        : bytes(ref, "md5").toStringUtf8();
+                        selector = index >= 0 ? "#" + index : method;
+                        type = method == null ? null : catalog.rpc(direction, method);
+                        var raw = bytes(body, "parameters");
+                        boolean opaque = type != null && type.input().size() > 1;
+                        if (!raw.isEmpty() && !opaque) {
+                            input = PackedValues.decode(raw.toByteArray());
+                        } else {
+                            input = opaque ? ValueFactory.newBinary(raw.toByteArray()) : null;
+                        }
+                        payload =
+                                input instanceof Value v
+                                        ? PackedValues.render(v)
+                                        : "(no parameter bytes)";
+                        if ("set_send_rpc_salt".equals(method) && input instanceof Value v) {
+                            Value salt =
+                                    v.isArrayValue() && v.asArrayValue().size() > 0
+                                            ? v.asArrayValue().get(0)
+                                            : v.isMapValue()
+                                                    ? v.asMapValue()
+                                                            .map()
+                                                            .get(ValueFactory.newString("Str"))
+                                                    : null;
+                            if (salt != null && salt.isStringValue())
+                                context =
+                                        context.salt(
+                                                direction.opposite(),
+                                                salt.asStringValue().asString());
+                        }
+                    }
+                }
+                if (type != null || selector != null) args = bind(type, input);
+            }
+        } catch (IOException | RuntimeException ex) {
+            failure = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+        }
+        return new DecodedMessage(
+                ordinal,
+                opName,
+                type,
+                method,
+                selector,
+                target,
+                body,
+                payload,
+                Collections.unmodifiableMap(args),
+                failure,
+                context);
+    }
+
+    private Map<String, String> bind(MessageCatalog.Type type, Object input) {
+        var result = new LinkedHashMap<String, String>();
+        String kind = input instanceof Value v && v.isArrayValue() ? "array" : "object";
+        var mapped = new HashSet<Integer>();
+        var bindings = type == null ? List.<MessageCatalog.Binding>of() : catalog.bindings(type);
+        for (var binding : bindings) {
+            var path = binding.sources().getOrDefault(kind, binding.sources().get("any"));
+            Object value = path == null ? null : resolve(input, path);
+            if (path != null && input instanceof Value v && v.isArrayValue() && value != null) {
+                if (path.isEmpty()) for (int i = 0; i < v.asArrayValue().size(); i++) mapped.add(i);
+                else if (path.getFirst().isNumber()) mapped.add(path.getFirst().getAsInt());
+            }
+            result.put(binding.name(), display(value));
+        }
+        if (input instanceof Value v && v.isArrayValue()) {
+            for (int i = 0; i < v.asArrayValue().size(); i++)
+                if (!mapped.contains(i))
+                    result.put("[" + i + "] No mapping", display(v.asArrayValue().get(i)));
+        }
+        return result;
+    }
+
+    private static Object resolve(Object value, List<JsonPrimitive> path) {
+        for (var key : path) {
+            if (value instanceof Message m) value = field(m, key.getAsString());
+            else if (value instanceof Value v && v.isArrayValue() && key.isNumber()) {
+                int i = key.getAsInt();
+                value = i >= 0 && i < v.asArrayValue().size() ? v.asArrayValue().get(i) : null;
+            } else if (value instanceof Value v && v.isMapValue())
+                value = v.asMapValue().map().get(ValueFactory.newString(key.getAsString()));
+            else return null;
+        }
+        return value;
+    }
+
+    private static String display(Object value) {
+        if (value == null) return "(absent)";
+        if (value instanceof Value v) return PackedValues.render(v);
+        if (value instanceof ByteString b)
+            return b.isValidUtf8() && b.toStringUtf8().chars().allMatch(c -> c >= 32)
+                    ? b.toStringUtf8()
+                    : HexFormat.of().formatHex(b.toByteArray());
+        return value.toString();
+    }
+}

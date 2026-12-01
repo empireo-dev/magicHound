@@ -22,4 +22,8 @@ Gate routes entity RPCs by the addressed entity ID or its connection-local alias
 
 ## Progress
 
-The initial scope and verification criteria are agreed. Implementation and live verification are pending.
+The Java 21 application now includes the catalog importer, Gate decoder, multi-panel JavaFX dashboard, CLI, and SQLite session recorder. The synthetic run covers connection setup, account login, avatar creation, inventory and space RPCs, and unknown traffic in both-direction capture. Automated checks exercise selective recording, connection-context recovery, and reopening. [Build and run Magic Hound](../../../README.md)
+
+The TCP adapter uses TShark on Windows to capture on a selected interface and server port, or to read a PCAP/PCAPNG. A Windows Npcap loopback run sent the synthetic exchange over two sockets, captured all 19 frames in order, and matched their bytes and directions after reopening. The inventory RPC resolved to library ID 2821. File and standard-input adapters also accept already-readable chunks. Tools and commands for reproducing these checks are in the [README](../../../README.md#verification).
+
+The first recording against the live HPMA service remains pending. The TCP adapter handles reassembly. The decoder still needs an authorized source of readable Gate bytes for the protected part of the actual connection. The loopback recording provides a session for UI and classifier work in the meantime.

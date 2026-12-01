@@ -1,0 +1,32 @@
+plugins {
+    id 'application'
+}
+
+repositories { mavenCentral() }
+java { toolchain { languageVersion = JavaLanguageVersion.of(21) } }
+application { mainClass = 'org.magichound.Main' }
+
+dependencies {
+    implementation 'com.google.protobuf:protobuf-java:4.29.3'
+    implementation 'org.msgpack:msgpack-core:0.9.9'
+    implementation 'org.xerial:sqlite-jdbc:3.49.1.0'
+    implementation 'com.google.code.gson:gson:2.12.1'
+    for (component in ['base', 'graphics', 'controls']) {
+        implementation "org.openjfx:javafx-${component}:21.0.6:win"
+    }
+    testImplementation 'org.junit.jupiter:junit-jupiter:5.11.4'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+test { useJUnitPlatform() }
+tasks.named('run') { standardInput = System.in }
+tasks.withType(JavaCompile).configureEach { options.encoding = 'UTF-8' }
+
+tasks.register('importCatalog', Exec) {
+    group = 'build'
+    description = 'Refresh the checked-in Magic Hound definitions from the sibling message library.'
+    commandLine 'python', 'tools/import_catalog.py', providers.gradleProperty('catalog').getOrElse('../message-library/message-library.sqlite3')
+}
+wrapper {
+    gradleVersion = '8.14.3'
+    distributionSha256Sum = 'bd71102213493060956ec229d946beee57158dbd89d0e62b91bca0fa2c5f3531'
+}
