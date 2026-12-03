@@ -2,7 +2,9 @@ package org.magichound.session;
 
 import com.google.gson.Gson;
 
+import org.magichound.catalog.MessageCatalog;
 import org.magichound.gate.*;
+import org.magichound.input.TrafficContext;
 
 import java.io.*;
 import java.nio.file.*;
@@ -16,8 +18,24 @@ public final class SessionStore implements AutoCloseable {
     private final Connection db;
     private final Path path;
     private final Gson gson = new Gson();
+    final String recordingId;
 
-    public record SavedFrame(byte[] bytes, GateConnectionContext context) {}
+    public record PacketMetadata(
+            long sequence,
+            long acknowledgement,
+            int flags,
+            String networkInterface,
+            Integer expectedLength) {}
+
+    public record SavedFrame(
+            byte[] bytes,
+            GateConnectionContext context,
+            TrafficContext transport,
+            PacketMetadata packet) {
+        public SavedFrame(byte[] bytes, GateConnectionContext context) {
+            this(bytes, context, null, null);
+        }
+    }
 
     public record Opened(SessionStore store, DashboardPreset preset) {}
 
@@ -29,6 +47,18 @@ public final class SessionStore implements AutoCloseable {
             s.execute("PRAGMA trusted_schema=OFF");
             s.execute("PRAGMA journal_mode=DELETE");
             s.execute("PRAGMA max_page_count=" + (LIMIT / scalar("PRAGMA page_size")));
+            s.execute(
+                    "CREATE TABLE IF NOT EXISTS recording_identity(slot INTEGER PRIMARY KEY"
+                            + " CHECK(slot=1), uuid TEXT NOT NULL)");
+            try (var insert =
+                    db.prepareStatement("INSERT OR IGNORE INTO recording_identity VALUES(1,?)")) {
+                insert.setString(1, UUID.randomUUID().toString());
+                insert.executeUpdate();
+            }
+            try (var id = s.executeQuery("SELECT uuid FROM recording_identity WHERE slot=1")) {
+                if (!id.next()) throw new SQLException("Missing recording identity");
+                recordingId = id.getString(1);
+            }
             s.execute(
                     "CREATE TABLE IF NOT EXISTS gate_context(id INTEGER PRIMARY KEY, data TEXT"
                             + " UNIQUE NOT NULL)");
@@ -43,6 +73,21 @@ CREATE TABLE IF NOT EXISTS message(seq INTEGER PRIMARY KEY, stamp TEXT NOT NULL,
                             + " stamp TEXT, action TEXT, tag TEXT)");
             if (scalar("SELECT count(*) FROM pragma_table_info('message') WHERE name='catalog_id'")
                     == 0) s.execute("ALTER TABLE message ADD COLUMN catalog_id INTEGER");
+            s.execute(
+                    "CREATE TABLE IF NOT EXISTS connection_context(id INTEGER PRIMARY KEY, data"
+                        + " TEXT UNIQUE NOT NULL)");
+            s.execute(
+                    "CREATE TABLE IF NOT EXISTS connection_latest(connection TEXT PRIMARY KEY,"
+                        + " context INTEGER NOT NULL REFERENCES connection_context(id))");
+            if (scalar(
+                            "SELECT count(*) FROM pragma_table_info('message') WHERE"
+                                + " name='transport_context'")
+                    == 0) {
+                s.execute(
+                        "ALTER TABLE message ADD COLUMN transport_context INTEGER REFERENCES"
+                            + " connection_context(id)");
+                s.execute("ALTER TABLE message ADD COLUMN packet TEXT");
+            }
         } catch (SQLException ex) {
             db.close();
             throw ex;
@@ -65,13 +110,19 @@ CREATE TABLE IF NOT EXISTS message(seq INTEGER PRIMARY KEY, stamp TEXT NOT NULL,
 
     public void append(MessageRow row, byte[] bytes, GateConnectionContext context)
             throws SQLException {
-        String json = gson.toJson(context);
+        append(row, new SavedFrame(bytes, context));
+    }
+
+    public void append(MessageRow row, SavedFrame saved) throws SQLException {
+        String json = gson.toJson(saved.context());
         db.setAutoCommit(false);
         try (var c = db.prepareStatement("INSERT OR IGNORE INTO gate_context(data) VALUES(?)");
                 var m =
                         db.prepareStatement(
-                                "INSERT INTO message VALUES(?,?,?,?,?,?,?,(SELECT id FROM"
-                                        + " gate_context WHERE data=?),?,?)")) {
+                                "INSERT INTO"
+                                    + " message(seq,stamp,connection,direction,tag,label,summary,context,frame,catalog_id,transport_context,packet)"
+                                    + " VALUES(?,?,?,?,?,?,?,(SELECT id FROM gate_context WHERE"
+                                    + " data=?),?,?,?,?)")) {
             c.setString(1, json);
             c.executeUpdate();
             m.setLong(1, row.sequence());
@@ -82,8 +133,11 @@ CREATE TABLE IF NOT EXISTS message(seq INTEGER PRIMARY KEY, stamp TEXT NOT NULL,
             m.setString(6, row.label());
             m.setString(7, row.summary());
             m.setString(8, json);
-            m.setBytes(9, bytes);
+            m.setBytes(9, saved.bytes());
             m.setObject(10, row.catalogId());
+            if (saved.transport() == null) m.setNull(11, Types.INTEGER);
+            else m.setLong(11, connectionContext(saved.transport()));
+            m.setString(12, saved.packet() == null ? null : gson.toJson(saved.packet()));
             m.executeUpdate();
             db.commit();
         } catch (SQLException ex) {
@@ -168,13 +222,64 @@ CREATE TABLE IF NOT EXISTS message(seq INTEGER PRIMARY KEY, stamp TEXT NOT NULL,
     public SavedFrame frame(long seq) throws SQLException {
         try (var p =
                 db.prepareStatement(
-                        "SELECT frame,data FROM message JOIN gate_context ON context=id WHERE"
-                                + " seq=?")) {
+                        "SELECT frame,g.data,c.data,packet FROM message JOIN gate_context g ON"
+                            + " message.context=g.id LEFT JOIN connection_context c ON"
+                            + " transport_context=c.id WHERE seq=?")) {
             p.setLong(1, seq);
             try (var r = p.executeQuery()) {
                 if (!r.next()) throw new SQLException("Unknown recorded message " + seq);
                 return new SavedFrame(
-                        r.getBytes(1), gson.fromJson(r.getString(2), GateConnectionContext.class));
+                        r.getBytes(1),
+                        gson.fromJson(r.getString(2), GateConnectionContext.class),
+                        gson.fromJson(r.getString(3), TrafficContext.class),
+                        gson.fromJson(r.getString(4), PacketMetadata.class));
+            }
+        }
+    }
+
+    private long connectionContext(TrafficContext context) throws SQLException {
+        String data = gson.toJson(context);
+        try (var insert =
+                        db.prepareStatement(
+                                "INSERT OR IGNORE INTO connection_context(data) VALUES(?)");
+                var find = db.prepareStatement("SELECT id FROM connection_context WHERE data=?");
+                var latest =
+                        db.prepareStatement(
+                                "INSERT INTO connection_latest VALUES(?,?) ON CONFLICT(connection)"
+                                    + " DO UPDATE SET context=excluded.context")) {
+            insert.setString(1, data);
+            insert.executeUpdate();
+            find.setString(1, data);
+            try (var r = find.executeQuery()) {
+                r.next();
+                long id = r.getLong(1);
+                latest.setString(1, context.connection());
+                latest.setLong(2, id);
+                latest.executeUpdate();
+                return id;
+            }
+        }
+    }
+
+    /** Keep late-arriving keys even when no subsequent message is recorded. */
+    public void updateConnection(TrafficContext context) throws SQLException {
+        try (var p = db.prepareStatement("SELECT 1 FROM connection_latest WHERE connection=?")) {
+            p.setString(1, context.connection());
+            try (var r = p.executeQuery()) {
+                if (!r.next()) return;
+            }
+        }
+        connectionContext(context);
+    }
+
+    public TrafficContext latestConnection(String connection) throws SQLException {
+        try (var p =
+                db.prepareStatement(
+                        "SELECT data FROM connection_latest l JOIN connection_context c ON"
+                            + " l.context=c.id WHERE connection=?")) {
+            p.setString(1, connection);
+            try (var r = p.executeQuery()) {
+                return r.next() ? gson.fromJson(r.getString(1), TrafficContext.class) : null;
             }
         }
     }
@@ -189,6 +294,57 @@ CREATE TABLE IF NOT EXISTS message(seq INTEGER PRIMARY KEY, stamp TEXT NOT NULL,
             p.setObject(4, row.catalogId());
             p.setLong(5, row.sequence());
             p.executeUpdate();
+        }
+    }
+
+    /**
+     * Rebuild cached labels and pre-frame context in an extracted working copy, preserving raw
+     * evidence.
+     */
+    public Map<String, Integer> reprocess(MessageCatalog catalog) throws SQLException {
+        var decoder = new GateDecoder(catalog);
+        var learned = new HashMap<String, GateConnectionContext>();
+        var counts = new TreeMap<String, Integer>();
+        var rows = rows();
+        db.setAutoCommit(false);
+        try (var insert =
+                        db.prepareStatement("INSERT OR IGNORE INTO gate_context(data) VALUES(?)");
+                var update =
+                        db.prepareStatement(
+                                "UPDATE message SET context=(SELECT id FROM gate_context WHERE"
+                                        + " data=?) WHERE seq=?")) {
+            for (var row : rows) {
+                var saved = frame(row.sequence());
+                if (saved.packet() != null) {
+                    counts.merge("Transport", 1, Integer::sum);
+                    continue;
+                }
+                var prior = learned.getOrDefault(row.connection(), GateConnectionContext.empty());
+                var salts = new EnumMap<Direction, String>(Direction.class);
+                salts.putAll(prior.salts());
+                // A recorded snapshot includes context learned from unrecorded traffic, so it wins.
+                salts.putAll(saved.context().salts());
+                var context =
+                        new GateConnectionContext(
+                                saved.context().entities(), saved.context().aliases(), salts);
+                var decoded = decoder.decode(row.direction(), saved.bytes(), context);
+                learned.put(row.connection(), decoded.nextContext());
+                String json = gson.toJson(context);
+                insert.setString(1, json);
+                insert.executeUpdate();
+                update.setString(1, json);
+                update.setLong(2, row.sequence());
+                update.executeUpdate();
+                refresh(row.interpreted(decoded));
+                counts.merge(decoded.classification(), 1, Integer::sum);
+            }
+            db.commit();
+            return counts;
+        } catch (SQLException | RuntimeException ex) {
+            db.rollback();
+            throw ex;
+        } finally {
+            db.setAutoCommit(true);
         }
     }
 

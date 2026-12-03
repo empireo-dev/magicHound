@@ -35,9 +35,15 @@ public final class Main {
                     magic-hound capture OUTPUT.mhs [input.ndjson]   default input is stdin
                     magic-hound interfaces
                     magic-hound sniff OUTPUT.mhs INTERFACE SERVER_PORT [SECONDS]
-                    magic-hound pcap OUTPUT.mhs FILE SERVER_PORT
+                    magic-hound pcap OUTPUT.mhs FILE SERVER_PORT [GATE_KEYLOG.ndjson]
                     magic-hound list SESSION.mhs
                     magic-hound inspect SESSION.mhs SEQUENCE
+                    magic-hound reprocess SOURCE.mhs OUTPUT.mhs
+
+                    sniff/pcap decrypt protected gateway traffic when a keylog is
+                    available: pass a keylog file to pcap, or set HPMA_GATE_KEYLOG
+                    (file) and/or HPMA_GATE_KEYLOG_ADDR (host:port to receive keys
+                    over UDP). Without a keylog the TCP payload is read as-is.
                     """);
             return;
         }
@@ -59,7 +65,7 @@ public final class Main {
                         case "demo" -> args.length == 2;
                         case "capture" -> args.length == 2 || args.length == 3;
                         case "sniff" -> args.length == 4 || args.length == 5;
-                        default -> args.length == 4;
+                        default -> args.length == 4 || args.length == 5; // pcap [+ keylog]
                     };
             if (!valid) throw new IllegalArgumentException("Invalid arguments. Use --help.");
             CliCapture.record(catalog, args, Main::printRow);
@@ -70,6 +76,20 @@ public final class Main {
         Path working = directory.resolve("working.sqlite");
         try {
             switch (args[0]) {
+                case "reprocess" -> {
+                    if (args.length != 3)
+                        throw new IllegalArgumentException(
+                                "Expected source and new output session paths");
+                    Path output = Path.of(args[2]).toAbsolutePath();
+                    if (Files.exists(output))
+                        throw new IllegalArgumentException(
+                                "Output already exists; choose a new filename");
+                    var opened = SessionStore.open(file, working);
+                    try (var store = opened.store()) {
+                        System.out.println("Reprocessed: " + store.reprocess(catalog));
+                        store.save(output, opened.preset());
+                    }
+                }
                 case "list", "inspect" -> {
                     var opened = SessionStore.open(file, working);
                     try (var run = new CaptureSession(catalog, opened.store(), opened.preset())) {

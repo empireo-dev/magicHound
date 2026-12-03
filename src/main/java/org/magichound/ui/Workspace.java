@@ -19,6 +19,9 @@ final class Workspace implements AutoCloseable {
     private Path database;
     Path destination;
     String name;
+    Path targetExecutable;
+    String captureInterface = "Automatic";
+    String captureInterfaceName = "Automatic";
     CaptureSession run;
 
     Workspace(Path directory, MessageCatalog catalog) throws Exception {
@@ -48,6 +51,12 @@ final class Workspace implements AutoCloseable {
         destination =
                 state.has("destination") ? Path.of(state.get("destination").getAsString()) : null;
         name = state.has("name") ? state.get("name").getAsString() : null;
+        if (state.has("targetExecutable"))
+            targetExecutable = Path.of(state.get("targetExecutable").getAsString());
+        if (state.has("captureInterface"))
+            captureInterface = state.get("captureInterface").getAsString();
+        if (state.has("captureInterfaceName"))
+            captureInterfaceName = state.get("captureInterfaceName").getAsString();
         var preset =
                 state.has("preset")
                         ? DashboardPreset.parse(state.get("preset").toString())
@@ -64,8 +73,12 @@ final class Workspace implements AutoCloseable {
         var state = new JsonObject();
         state.addProperty("database", database.getFileName().toString());
         if (name != null) state.addProperty("name", name);
+        if (targetExecutable != null)
+            state.addProperty("targetExecutable", targetExecutable.toString());
         if (destination != null) state.addProperty("destination", destination.toString());
         state.add("preset", JsonParser.parseString(run.preset.json()));
+        state.addProperty("captureInterface", captureInterface);
+        state.addProperty("captureInterfaceName", captureInterfaceName);
         var temp = directory.resolve("workspace.tmp");
         Files.writeString(temp, state.toString());
         Files.move(
@@ -96,6 +109,7 @@ final class Workspace implements AutoCloseable {
         try {
             next.recordedRows(); // Validate browsing data before replacing a recoverable session.
             next.tracking(file == null);
+            next.inheritInput(old);
             run = next;
             database = path;
             destination = file;

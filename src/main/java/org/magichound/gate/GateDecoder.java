@@ -30,6 +30,15 @@ public final class GateDecoder {
     }
 
     public DecodedMessage decode(Direction direction, byte[] frame, GateConnectionContext context) {
+        return decode(direction, frame, context, tag -> true);
+    }
+
+    /** Classify envelopes and maintain routing even when the UI does not want payload details. */
+    public DecodedMessage decode(
+            Direction direction,
+            byte[] frame,
+            GateConnectionContext context,
+            java.util.function.Predicate<String> details) {
         var in = ByteBuffer.wrap(frame).order(ByteOrder.LITTLE_ENDIAN);
         int ordinal = -1;
         String opName = "Frame",
@@ -69,10 +78,25 @@ public final class GateDecoder {
                                                 ? entity
                                                 : context.entities().getOrDefault(id, ""));
                         context = context.entity(id, entity);
-                        if (entity != null && !bytes(body, "info").isEmpty())
-                            payload =
-                                    PackedValues.render(
-                                            PackedValues.decode(bytes(body, "info").toByteArray()));
+                        if (entity != null && !bytes(body, "info").isEmpty()) {
+                            boolean initializesSalt =
+                                    direction == Direction.S2C
+                                            && (entity.equals("ClientAccount")
+                                                    || entity.equals("ClientAvatar"));
+                            if (initializesSalt || details.test(tag(direction, type))) {
+                                var info = PackedValues.decode(bytes(body, "info").toByteArray());
+                                if (initializesSalt && info.isMapValue()) {
+                                    // Both client init_from_dict implementations use
+                                    // bdict.get('salt', '0').
+                                    var supplied = PackedValues.member(info, "salt");
+                                    String salt =
+                                            supplied == null ? "0" : PackedValues.text(supplied);
+                                    if (salt != null) context = context.salt(Direction.C2S, salt);
+                                }
+                                if (details.test(tag(direction, type)))
+                                    payload = PackedValues.render(info);
+                            }
+                        }
                     }
                     case "entity_message" -> {
                         String id = HexFormat.of().formatHex(bytes(body, "id").toByteArray());
@@ -90,6 +114,8 @@ public final class GateDecoder {
                                         : bytes(ref, "md5").toStringUtf8();
                         selector = index >= 0 ? "#" + index : method;
                         type = method == null ? null : catalog.rpc(direction, method);
+                        if (!details.test(tag(direction, type))
+                                && !"set_send_rpc_salt".equals(method)) break;
                         var raw = bytes(body, "parameters");
                         boolean opaque = type != null && type.input().size() > 1;
                         if (!raw.isEmpty() && !opaque) {
@@ -105,20 +131,15 @@ public final class GateDecoder {
                             Value salt =
                                     v.isArrayValue() && v.asArrayValue().size() > 0
                                             ? v.asArrayValue().get(0)
-                                            : v.isMapValue()
-                                                    ? v.asMapValue()
-                                                            .map()
-                                                            .get(ValueFactory.newString("Str"))
-                                                    : null;
-                            if (salt != null && salt.isStringValue())
-                                context =
-                                        context.salt(
-                                                direction.opposite(),
-                                                salt.asStringValue().asString());
+                                            : v.isMapValue() ? PackedValues.member(v, "Str") : null;
+                            String saltText = PackedValues.text(salt);
+                            if (saltText != null)
+                                context = context.salt(direction.opposite(), saltText);
                         }
                     }
                 }
-                if (type != null || selector != null) args = bind(type, input);
+                if (details.test(tag(direction, type)) && (type != null || selector != null))
+                    args = bind(type, input);
             }
         } catch (IOException | RuntimeException ex) {
             failure = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
@@ -135,6 +156,10 @@ public final class GateDecoder {
                 Collections.unmodifiableMap(args),
                 failure,
                 context);
+    }
+
+    private static String tag(Direction direction, MessageCatalog.Type type) {
+        return type == null ? direction.catalogName + "::Gate::Unknowns" : type.tag();
     }
 
     private Map<String, String> bind(MessageCatalog.Type type, Object input) {
@@ -166,7 +191,7 @@ public final class GateDecoder {
                 int i = key.getAsInt();
                 value = i >= 0 && i < v.asArrayValue().size() ? v.asArrayValue().get(i) : null;
             } else if (value instanceof Value v && v.isMapValue())
-                value = v.asMapValue().map().get(ValueFactory.newString(key.getAsString()));
+                value = PackedValues.member(v, key.getAsString());
             else return null;
         }
         return value;

@@ -8,6 +8,29 @@ import java.util.HexFormat;
 
 /** Decode a single value with bounds before allocating collections advertised by the input. */
 final class PackedValues {
+    /** Python byte strings and Unicode strings can both represent protocol text. */
+    static String text(Value value) {
+        if (value == null) return null;
+        if (value.isStringValue()) return value.asStringValue().asString();
+        if (value.isBinaryValue()) {
+            var bytes =
+                    com.google.protobuf.ByteString.copyFrom(value.asBinaryValue().asByteArray());
+            if (bytes.isValidUtf8()) return bytes.toStringUtf8();
+        }
+        return null;
+    }
+
+    static Value member(Value value, String key) {
+        if (!value.isMapValue()) return null;
+        var map = value.asMapValue().map();
+        var found = map.get(ValueFactory.newString(key));
+        return found != null
+                ? found
+                : map.get(
+                        ValueFactory.newBinary(
+                                key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+    }
+
     static Value decode(byte[] bytes) throws IOException {
         try (var in = MessagePack.newDefaultUnpacker(bytes)) {
             Value value = read(in, bytes.length, 0);

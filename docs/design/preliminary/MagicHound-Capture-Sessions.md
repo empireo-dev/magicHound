@@ -8,11 +8,13 @@ A capture session is a single research run. It can span multiple periods of reco
 
 The first live run uses the Windows client on the game's live service. MagicHound produces the recording during connection, login, and a short walk. Inspect what the client actually sends and receives, then use those observations to guide further classification. Gate is the initial decoding target.
 
-The first implementation selects a Windows capture adapter and a server TCP port. It tracks each matching TCP stream independently. A diagnostic producer can also feed already-readable bytes to the GUI or CLI. The source of authorized readable traffic for the protected part of the live game session remains open. The synthetic loopback run verifies capture, classification, recording, and review. [First milestone](MagicHound-Progress.md#first-milestone-for-gate)
+Selecting the actual game executable starts persistent process monitoring, TCP/UDP capture, and a loopback UDP key listener on port 52000. MagicHound retains early packets while resolving process ownership, detects Gate from its plaintext handshake, and derives its endpoint and direction without a user-supplied gateway port. Connection contains the executable and interface settings; Gate Context contains the detected endpoint, transport, seed, key availability, and directional RPC salts. Start monitoring before the game's connection opens. Unknown TCP and UDP are retained before protocol recognition. KCP datagrams can be recorded as unknown UDP; KCP reassembly and message decoding are not implemented.
+
+Synthetic streams, manual capture and PCAP import, and standard input live under **Diagnostic**. They do not replace persistent executable monitoring. [Live workflow and diagnostic instructions](../../../README.md#track-the-live-game) · [Current progress](MagicHound-Progress.md#progress)
 
 ## Tracking and recording
 
-The sidebar groups message types hierarchically. Each group, subgroup, and message type has **Track** and **Record** checkboxes. Track includes the selected messages in the live feed and defines what the researcher is watching. Record selects a subset of those messages to write to disk as they arrive.
+The sidebar groups message types hierarchically. Gate combines incoming and outgoing selections; the catalog and saved message directions remain unchanged. TCP Unknowns, UDP Unknowns, and Gate Transport expose original transport payloads using the same controls. Legacy directional Gate panels merge on load; disabled switches from either old direction remain disabled in the merged group until the user enables them. Each group, subgroup, and message type has **Track** and **Record** checkboxes. Track includes the selected messages in the live feed and defines what the researcher is watching. Record selects a subset of those messages to write to disk as they arrive.
 
 For a message type or group, checking Record also checks Track on the same item. Turning Track off clears Record on that same item. Turning Track back on restores the live view for selected members. The researcher explicitly enables the group's Record switch to allow recording again.
 
@@ -22,7 +24,7 @@ A master **Start/Stop Recording** control pauses or resumes writing selected mes
 
 The [Live dashboard](MagicHound-Live-Dashboard.md) describes how researchers configure the live feed and how panels and individual rows indicate recording.
 
-**Pause Tracking** pauses both live tracking and recording. **Unpause** resumes tracking only. Use **Record** to restart recording.
+**Pause Tracking** pauses forwarding to the live panels and pauses recording. **Unpause** resumes the live panels only. Use **Record** to restart recording. Neither the master tracking control nor per-type selections stop internal traffic monitoring or classification. Handshakes, entity lifecycle, aliases, and RPC salt messages always update context, even when hidden. Ordinary untracked payloads can stop processing after classification.
 
 ## Tracking configuration
 
@@ -47,7 +49,7 @@ MagicHound persists the working session to disk during the run, including across
 
 ## Review and exchange
 
-MagicHound can reopen a saved session for review using its saved Track and Record selections and panel layout. Opening it shows its recorded messages in the dashboard with global tracking paused. Either **Unpause** or **Record** prompts once to resume the loaded session from that state. After confirmation, **Unpause** resumes tracking only. **Record** resumes tracking and immediately starts recording. Newly recorded messages are appended to the same run. Researchers can exchange saved sessions with one another. The single exchange file is an `.mhs` bundle. Opening it sets the destination for subsequent Saves. MagicHound uses its filename as the session name. See [Session storage](MagicHound-Session-Storage.md) for its contents.
+MagicHound can reopen a saved session for review using its saved Track and Record selections and panel layout. Opening it shows its recorded messages in the dashboard with live panel tracking paused. Background monitoring continues, and active connection context and partial frames survive the change of working session. Either **Unpause** or **Record** prompts once to resume the loaded session from that state. After confirmation, **Unpause** resumes tracking only. **Record** resumes tracking and immediately starts recording. Newly recorded messages are appended to the same run. Researchers can exchange saved sessions with one another. The single exchange file is an `.mhs` bundle. Opening it sets the destination for subsequent Saves. MagicHound uses its filename as the session name. See [Session storage](MagicHound-Session-Storage.md) for its contents.
 
 ## Session size
 

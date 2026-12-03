@@ -8,6 +8,63 @@ public final class InspectorText {
     public static Map<String, String> stages(CaptureSession.Inspection inspection) {
         var message = inspection.decoded();
         var stages = new LinkedHashMap<String, String>();
+        if (inspection.transport() != null) {
+            var c = inspection.transport();
+            var latest = inspection.latestTransport();
+            stages.put(
+                    "Connection",
+                    "ID   "
+                            + c.connection()
+                            + "\nTransport   "
+                            + c.transport()
+                            + "\nLocal   "
+                            + c.local()
+                            + "\nRemote   "
+                            + c.remote()
+                            + "\nProcess   "
+                            + c.pid()
+                            + " · "
+                            + c.executable()
+                            + "\nProtocol at capture   "
+                            + c.protocol()
+                            + (latest == null
+                                    ? ""
+                                    : "\nLatest protocol   "
+                                            + latest.protocol()
+                                            + "\nGate seed   "
+                                            + latest.gateSeed()
+                                            + "\nGate key   "
+                                            + latest.gateKey()));
+        }
+        if (inspection.packet() != null) {
+            var p = inspection.packet();
+            String metadata =
+                    "Captured transport payload · "
+                            + inspection.frame().length
+                            + " bytes"
+                            + "\nInterface   "
+                            + p.networkInterface();
+            if (p.expectedLength() != null && p.expectedLength() != inspection.frame().length)
+                metadata +=
+                        "\nIncomplete or malformed payload: header declares "
+                                + p.expectedLength()
+                                + " bytes; captured bytes preserved as received.";
+            if (inspection.transport().transport().equals("TCP"))
+                metadata +=
+                        "\nSequence   "
+                                + p.sequence()
+                                + "\nAcknowledgement   "
+                                + p.acknowledgement()
+                                + "\nFlags   0x"
+                                + Integer.toHexString(p.flags())
+                                + "\n"
+                                + "Original segment; may be a partial message or a retransmission.";
+            else metadata += "\nOne original UDP datagram; application protocol unclassified.";
+            stages.put(
+                    "Raw payload",
+                    metadata + "\n\n" + HexFormat.ofDelimiter(" ").formatHex(inspection.frame()));
+            return stages;
+        }
         stages.put(
                 "Frame",
                 message.operation()

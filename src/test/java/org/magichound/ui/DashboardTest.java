@@ -27,6 +27,26 @@ class DashboardTest {
         var catalog = new org.magichound.catalog.MessageCatalog();
         var bundle = dir.resolve("research.mhs");
         try (var workspace = new Workspace(dir, catalog)) {
+            workspace.run.recording(true);
+            workspace.run.accept(
+                    new org.magichound.input.RawTraffic(
+                            new org.magichound.input.TrafficContext(
+                                    "unknown-udp",
+                                    "UDP",
+                                    "127.0.0.1:123",
+                                    "127.0.0.1:456",
+                                    42,
+                                    "game.exe",
+                                    "Unknown",
+                                    null,
+                                    null),
+                            org.magichound.gate.Direction.S2C,
+                            java.time.Instant.EPOCH,
+                            new byte[] {0, -1, 42},
+                            0,
+                            0,
+                            0,
+                            "loopback"));
             workspace.save(bundle);
         }
         System.setProperty("magichound.workspace", dir.toString());
@@ -44,12 +64,24 @@ class DashboardTest {
                             assertEquals(
                                     2,
                                     window.getScene().getRoot().lookupAll(".traffic-panel").size());
-                            window.getScene().getRoot().lookupAll(".button").stream()
-                                    .filter(
-                                            n ->
-                                                    n instanceof Button b
-                                                            && b.getText().equals("Synthetic run"))
-                                    .map(n -> (Button) n)
+                            assertNotNull(window.getScene().lookup("#connection-executable"));
+                            var groups =
+                                    ((TreeView<?>) window.getScene().lookup(".tree-view"))
+                                            .getRoot()
+                                            .getChildren();
+                            assertEquals(
+                                    java.util.Set.of("Gate", "TCP", "UDP"),
+                                    groups.stream()
+                                            .map(n -> n.getValue().toString())
+                                            .collect(java.util.stream.Collectors.toSet()));
+                            window.getScene().getRoot().lookupAll(".menu-button").stream()
+                                    .map(n -> (MenuButton) n)
+                                    .filter(b -> b.getText().equals("Diagnostic"))
+                                    .findFirst()
+                                    .orElseThrow()
+                                    .getItems()
+                                    .stream()
+                                    .filter(item -> item.getText().equals("Synthetic run"))
                                     .findFirst()
                                     .orElseThrow()
                                     .fire();
@@ -64,7 +96,7 @@ class DashboardTest {
                                             .anyMatch(
                                                     n ->
                                                             ((TableView<?>) n).getItems().size()
-                                                                    >= 19))) Thread.sleep(100);
+                                                                    >= 20))) Thread.sleep(100);
             fx(
                     () -> {
                         var root = stage.getScene().getRoot();
@@ -75,8 +107,26 @@ class DashboardTest {
                                                 java.util.Comparator.comparingInt(
                                                         t -> t.getItems().size()))
                                         .orElseThrow();
-                        assertEquals(19, table.getItems().size());
-                        table.getSelectionModel().select(15);
+                        assertEquals(20, table.getItems().size());
+                        assertEquals(
+                                "Synthetic run",
+                                ((Label) root.lookup("#context-status")).getText());
+                        assertTrue(
+                                ((Label) root.lookup("#context-salts"))
+                                        .getText()
+                                        .contains("S→C 7"));
+                        assertTrue(
+                                ((Label) root.lookup("#context-connection"))
+                                        .getText()
+                                        .startsWith("synthetic-"));
+                        var recordingId = dashboard.recordingId();
+                        java.util.UUID.fromString(recordingId);
+                        table.getSelectionModel().select(0);
+                        assertTrue(
+                                ((TextArea) root.lookup(".inspector-text"))
+                                        .getText()
+                                        .contains("00 ff 2a"));
+                        table.getSelectionModel().select(16);
                         assertTrue(
                                 ((TextArea) root.lookup(".inspector-text"))
                                         .getText()
@@ -96,8 +146,12 @@ class DashboardTest {
                                 org.magichound.session.SessionStore.open(
                                         bundle, dir.resolve("review.sqlite"));
                         try (var log = saved.store()) {
-                            assertEquals(19, log.rows().size());
-                            assertEquals(2821, log.rows().get(15).catalogId());
+                            var reviewed =
+                                    new org.magichound.session.CaptureSession(
+                                            catalog, log, saved.preset());
+                            assertEquals(recordingId, reviewed.recordingId());
+                            assertEquals(20, log.rows().size());
+                            assertEquals(2821, log.rows().get(16).catalogId());
                         }
                         return null;
                     });

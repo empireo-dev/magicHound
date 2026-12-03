@@ -21,6 +21,11 @@ final class LiveHistory {
     }
 
     List<Long> add(long id, SessionStore.SavedFrame frame, DecodedMessage detail) {
+        if (detail == null) {
+            frames.put(id, frame);
+            addPlain(id);
+            return trim();
+        }
         long cost = cost(frame) + 2L * (detail.payload() == null ? 0 : detail.payload().length());
         for (var s : detail.arguments().values()) cost += 2L * s.length();
         frames.put(id, frame);

@@ -24,3 +24,5 @@
 .table-row-cell:selected, .tree-cell:selected { -fx-background-color: #315750; }
 .table-row-cell:selected .table-cell { -fx-text-fill: #f1fff9; }
 .scroll-pane { -fx-padding: 0; }
+.context-panel { -fx-background-color: #1b2833; -fx-border-color: transparent transparent #344553 transparent; }
+.context-heading { -fx-text-fill: #9db1ba; -fx-font-size: 11px; }

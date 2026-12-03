@@ -36,11 +36,19 @@ public final class Dashboard extends Application {
     private final List<MessageRow> visible = new ArrayList<>();
     private final PanelGrid grid = new PanelGrid();
     private StreamInput streamInput;
+    private GateKeyLog activeKeys;
+    private final ContextPanel context = new ContextPanel();
+    private final ConnectionPanel connection =
+            new ConnectionPanel(
+                    () -> act(this::chooseTarget),
+                    () -> act(this::chooseInterface),
+                    () -> act(this::restartMonitor));
+    private GameMonitor monitor;
+    private long watchGeneration;
     private SetupHistory setupHistory;
     private final Label state = new Label();
-    private final Button record = new Button(),
-            track = new Button(),
-            sample = new Button("Synthetic run");
+    private final Button record = new Button(), track = new Button();
+    private final MenuItem sample = new MenuItem("Synthetic run");
     private final CheckBox sync = new CheckBox("Sync scroll"), follow = new CheckBox("Autoscroll");
     private final RecordScrubber scrub =
             new RecordScrubber(
@@ -56,6 +64,10 @@ public final class Dashboard extends Application {
     private boolean resumePrompt, sourcing;
     private Timeline playback;
     private final java.util.Set<Stage> inspectors = new HashSet<>();
+
+    String recordingId() {
+        return run().recordingId();
+    }
 
     private CaptureSession run() {
         return workspace.run;
@@ -87,6 +99,7 @@ public final class Dashboard extends Application {
         stage.setMinHeight(540);
         reload();
         stage.show();
+        if (workspace.targetExecutable != null) restartMonitor();
         if (getParameters() != null && !getParameters().getRaw().isEmpty()) {
             var requested = Path.of(getParameters().getRaw().getFirst());
             act(() -> replace(requested));
@@ -134,11 +147,24 @@ public final class Dashboard extends Application {
                                     apply(SessionStore.preset(workspace.destination));
                                 }),
                         menu("Discovery setup", () -> apply(new DashboardPreset())));
-        var source = new MenuButton("Input");
+        var source = new MenuButton("Diagnostic");
+        source.getItems().add(sample);
         source.getItems()
                 .addAll(
-                        menu("Capture readable TCP…", () -> packetSource(true)),
-                        menu("Open readable TCP capture…", () -> packetSource(false)));
+                        menu("Capture readable TCP…", () -> packetSource(true, null)),
+                        menu("Open readable TCP capture…", () -> packetSource(false, null)),
+                        menu(
+                                "Capture protected TCP…",
+                                () -> {
+                                    var keys = promptKeylog();
+                                    if (keys != null) packetSource(true, keys);
+                                }),
+                        menu(
+                                "Open protected TCP capture…",
+                                () -> {
+                                    var keys = promptKeylog();
+                                    if (keys != null) packetSource(false, keys);
+                                }));
         source.getItems()
                 .add(
                         menu(
@@ -146,17 +172,17 @@ public final class Dashboard extends Application {
                                 () -> {
                                     var path = choose("Read Gate stream", "*.ndjson", false, null);
                                     if (path != null && beginStream())
-                                        readStream(Files.newInputStream(path));
+                                        readStream(Files.newInputStream(path), path.toString());
                                 }));
         source.getItems()
                 .addAll(
                         menu(
                                 "Read standard input",
                                 () -> {
-                                    if (beginStream()) readStream(System.in);
+                                    if (beginStream()) readStream(System.in, "Standard input");
                                 }),
                         menu(
-                                "Stop input",
+                                "Stop diagnostic input",
                                 () -> {
                                     if (sourcing) finishSource();
                                 }));
@@ -198,10 +224,10 @@ public final class Dashboard extends Application {
         sample.setOnAction(e -> act(this::play));
         var spring = new Region();
         HBox.setHgrow(spring, Priority.ALWAYS);
-        var bar = new HBox(8, brand, session, source, preset, spring, sample, track, record);
+        var bar = new HBox(8, brand, session, source, preset, spring, track, record);
         bar.setAlignment(Pos.CENTER_LEFT);
         bar.getStyleClass().add("toolbar");
-        return new VBox(bar);
+        return new VBox(bar, connection, context);
     }
 
     private Pane workArea() {
@@ -259,6 +285,11 @@ public final class Dashboard extends Application {
     }
 
     private void reload() throws Exception {
+        if (monitor == null)
+            context.reset(
+                    workspace.destination == null
+                            ? "Waiting for Gate handshake"
+                            : "Reviewing saved session");
         rows.setAll(run().recordedRows());
         scrub.pauses(run().pauses());
         inspector.clear();
@@ -409,7 +440,7 @@ public final class Dashboard extends Application {
                         for (String tag : run().tags())
                             if (DashboardPreset.includes(key, tag)) {
                                 String path = "";
-                                for (String part : tag.split("::")) {
+                                for (String part : DashboardPreset.groupKey(tag).split("::")) {
                                     path = path.isEmpty() ? part : path + "::" + part;
                                     if (DashboardPreset.includes(key, path))
                                         next.select(path, recording, on);
@@ -443,10 +474,12 @@ public final class Dashboard extends Application {
         act(
                 () -> {
                     var current = run().inspect(row);
+                    if (!sourcing && monitor == null && current.decoded() != null)
+                        context.review(row.connection(), current.decoded().nextContext());
                     run().pin(row.sequence());
                     if (selected != null) evict(run().release(selected.sequence()));
                     inspection = current;
-                    selected = row.interpreted(current.decoded());
+                    selected = current.decoded() == null ? row : row.interpreted(current.decoded());
                     if (!selected.equals(row)) {
                         int index =
                                 Collections.binarySearch(
@@ -488,6 +521,10 @@ public final class Dashboard extends Application {
         stage.setTitle(
                 (workspace.name == null ? "Magic Hound" : workspace.name + " · Magic Hound"));
         track.setText(run().tracking() ? "Pause tracking" : "Resume tracking");
+        track.setTooltip(
+                new Tooltip(
+                        "Pause or resume the live panels. Network monitoring and protocol context"
+                                + " continue."));
         record.setText(run().recording() ? "Pause recording" : "Record");
         sample.setDisable(sourcing);
         for (var p : panels)
@@ -504,7 +541,11 @@ public final class Dashboard extends Application {
 
     private void status() {
         String mode =
-                run().recording() ? "Recording" : run().tracking() ? "Tracking" : "Tracking paused";
+                run().recording()
+                        ? "Recording"
+                        : run().tracking()
+                                ? "Live panels enabled"
+                                : "Live panels paused · monitoring continues";
         String size;
         try {
             size = String.format(Locale.ROOT, "%.2f MiB on disk", run().size() / 1048576.0);
@@ -519,12 +560,24 @@ public final class Dashboard extends Application {
                         + size
                         + "    ·    "
                         + (workspace.name == null ? "Working session" : workspace.name)
+                        + " · Recording ID "
+                        + run().recordingId()
                         + (run().notice.isEmpty() ? "" : "    ·    " + run().notice));
     }
 
     private void accept(InputChunk chunk) throws Exception {
         boolean writing = run().recording();
         var update = run().accept(chunk);
+        context.readable(chunk.connection(), run().context(chunk.connection()));
+        showUpdate(update, writing);
+    }
+
+    private void accept(RawTraffic traffic) throws Exception {
+        boolean writing = run().recording();
+        showUpdate(run().accept(traffic), writing);
+    }
+
+    private void showUpdate(CaptureSession.Update update, boolean writing) {
         evict(update.removed());
         var evicted = new HashSet<>(update.removed());
         var incoming =
@@ -547,6 +600,8 @@ public final class Dashboard extends Application {
 
     private void play() throws Exception {
         if (sourcing || !allowResume()) return;
+        context.reset("Synthetic run");
+        context.keySource("Not required");
         var chunks =
                 SyntheticRun.create(
                                 catalog,
@@ -579,12 +634,150 @@ public final class Dashboard extends Application {
         return allowResume();
     }
 
-    private void readStream(InputStream input) {
+    private void chooseTarget() throws Exception {
+        var picker = new FileChooser();
+        picker.setTitle("Select the actual game executable");
+        picker.getExtensionFilters()
+                .add(new FileChooser.ExtensionFilter("Windows executables", "*.exe"));
+        if (workspace.targetExecutable != null
+                && Files.isDirectory(workspace.targetExecutable.getParent()))
+            picker.setInitialDirectory(workspace.targetExecutable.getParent().toFile());
+        var choice = picker.showOpenDialog(stage);
+        if (choice == null) return;
+        workspace.targetExecutable = choice.toPath().toRealPath();
+        workspace.persist();
+        restartMonitor();
+    }
+
+    private void chooseInterface() throws Exception {
+        var options = new ArrayList<String>();
+        options.add("Automatic");
+        options.addAll(WiresharkCapture.interfaces());
+        var dialog = new ChoiceDialog<>("Automatic", options);
+        dialog.initOwner(stage);
+        dialog.setHeaderText("Network carrying the game traffic");
+        dialog.setContentText("Automatic uses active interfaces and loopback.");
+        var selected = dialog.showAndWait();
+        if (selected.isEmpty()) return;
+        String value = selected.get();
+        workspace.captureInterfaceName =
+                value.equals("Automatic")
+                        ? value
+                        : value.substring(value.indexOf(" (") + 2).replaceFirst("\\)$", "");
+        // Persist the device name, not the adapter number (which can change).
+        workspace.captureInterface =
+                value.equals("Automatic")
+                        ? value
+                        : value.substring(value.indexOf(' ') + 1).split(" ", 2)[0];
+        workspace.persist();
+        restartMonitor();
+    }
+
+    private void restartMonitor() {
+        stopWatcher();
+        connection.target(workspace.targetExecutable, workspace.captureInterfaceName);
+        context.reset("Waiting for Gate handshake");
+        if (workspace.targetExecutable == null) return;
+        long generation = watchGeneration;
+        monitor =
+                new GameMonitor(
+                        workspace.targetExecutable,
+                        workspace.captureInterface,
+                        chunk -> {
+                            var task =
+                                    new FutureTask<Void>(
+                                            () -> {
+                                                if (generation == watchGeneration) accept(chunk);
+                                                return null;
+                                            });
+                            Platform.runLater(task);
+                            task.get();
+                        },
+                        new RawTraffic.Sink() {
+                            public void accept(RawTraffic traffic) throws Exception {
+                                onMonitorThread(generation, () -> Dashboard.this.accept(traffic));
+                            }
+
+                            public void context(TrafficContext value) throws Exception {
+                                onMonitorThread(generation, () -> run().connection(value));
+                            }
+                        },
+                        snapshot ->
+                                Platform.runLater(
+                                        () -> {
+                                            if (generation == watchGeneration)
+                                                connection.observed(snapshot);
+                                        }),
+                        text ->
+                                Platform.runLater(
+                                        () -> {
+                                            if (generation == watchGeneration)
+                                                connection.status(text);
+                                        }),
+                        status ->
+                                Platform.runLater(
+                                        () -> {
+                                            if (generation == watchGeneration) {
+                                                context.detected(status);
+                                                context.readable(
+                                                        status.connection(),
+                                                        run().context(status.connection()));
+                                            }
+                                        }));
+    }
+
+    private void onMonitorThread(long generation, Action action) throws Exception {
+        var task =
+                new FutureTask<Void>(
+                        () -> {
+                            if (generation == watchGeneration) action.run();
+                            return null;
+                        });
+        Platform.runLater(task);
+        task.get();
+    }
+
+    private void stopWatcher() {
+        watchGeneration++;
+        if (monitor != null) {
+            monitor.close();
+            monitor = null;
+        }
+    }
+
+    private void readStream(InputStream input, String label) {
+        context.reset(label);
+        context.keySource("Not required");
         startInput(sink -> ReadableStream.read(input, sink), input == System.in ? () -> {} : input);
     }
 
-    private void packetSource(boolean live) throws Exception {
-        if (!beginStream()) return;
+    private GateKeyLog promptKeylog() throws Exception {
+        if (sourcing) throw new IOException("An input source is active");
+        var chooser = new FileChooser();
+        chooser.setTitle("Gate keylog from the patched client (optional)");
+        chooser.getExtensionFilters()
+                .add(new FileChooser.ExtensionFilter("Keylog", "*.ndjson", "*.json", "*.log"));
+        var chosen = chooser.showOpenDialog(stage);
+        Path file = chosen == null ? null : chosen.toPath();
+        var prompt = new TextInputDialog();
+        prompt.initOwner(stage);
+        prompt.setHeaderText("UDP port to receive live keys (optional)");
+        var answer = prompt.showAndWait();
+        Integer port = null;
+        if (answer.isPresent() && !answer.get().isBlank())
+            port = Integer.parseInt(answer.get().strip());
+        if (file == null && port == null) {
+            throw new IOException(
+                    "Choose a keylog file or a UDP port to decrypt protected traffic");
+        }
+        return GateKeyLog.open(file, port);
+    }
+
+    private void packetSource(boolean live, GateKeyLog keys) throws Exception {
+        if (!beginStream()) {
+            if (keys != null) keys.close();
+            return;
+        }
         String adapter = null;
         Path file = null;
         if (live) {
@@ -599,7 +792,10 @@ public final class Dashboard extends Application {
             dialog.initOwner(stage);
             dialog.setHeaderText("Choose the interface carrying readable Gate traffic");
             var choice = dialog.showAndWait();
-            if (choice.isEmpty()) return;
+            if (choice.isEmpty()) {
+                if (keys != null) keys.close();
+                return;
+            }
             adapter = choice.get().split("\\.", 2)[0].trim();
         } else {
             var chooser = new FileChooser();
@@ -609,18 +805,39 @@ public final class Dashboard extends Application {
                             new FileChooser.ExtensionFilter(
                                     "Packet captures", "*.pcapng", "*.pcap", "*.cap"));
             var choice = chooser.showOpenDialog(stage);
-            if (choice == null) return;
+            if (choice == null) {
+                if (keys != null) keys.close();
+                return;
+            }
             file = choice.toPath();
         }
         var prompt = new TextInputDialog();
         prompt.initOwner(stage);
         prompt.setHeaderText("Server TCP port for the readable stream");
         var answer = prompt.showAndWait();
-        if (answer.isEmpty()) return;
+        if (answer.isEmpty()) {
+            if (keys != null) keys.close();
+            return;
+        }
         int port = Integer.parseInt(answer.get().strip());
         var capture =
                 live ? WiresharkCapture.live(adapter, port, 0) : WiresharkCapture.file(file, port);
-        startInput(capture::read, capture);
+        context.reset(live ? "TCP adapter " + adapter : file.getFileName().toString());
+        if (keys == null) {
+            startInput(capture::read, capture);
+        } else {
+            activeKeys = keys;
+            context.keySource(keys.summary());
+            startInput(
+                    sink -> capture.read(sink, keys),
+                    () -> {
+                        try {
+                            capture.close();
+                        } finally {
+                            keys.close();
+                        }
+                    });
+        }
     }
 
     private void startInput(StreamInput.Producer source, Closeable close) {
@@ -643,9 +860,10 @@ public final class Dashboard extends Application {
             streamInput.close();
             streamInput = null;
         }
+        activeKeys = null;
         sourcing = false;
         refresh();
-        run().finishInput();
+        if (monitor == null) run().finishInput();
     }
 
     private boolean allowResume() {
@@ -661,7 +879,7 @@ public final class Dashboard extends Application {
     }
 
     private void replace(Path file, boolean discard) throws Exception {
-        if (sourcing) throw new IOException("Wait for the current input to finish");
+        if (sourcing) finishSource();
         if ((discard || workspace.name != null || !rows.isEmpty())
                 && !confirm("Replace the current working session? Saved copies stay available."))
             return;
@@ -680,7 +898,7 @@ public final class Dashboard extends Application {
                             "Save session",
                             "*.mhs",
                             true,
-                            (workspace.name == null ? "Gate run" : workspace.name)
+                            (workspace.name == null ? "Game run" : workspace.name)
                                             .replaceFirst("(?i)\\.mhs$", "")
                                     + ".mhs");
         if (dest != null) {
@@ -731,6 +949,7 @@ public final class Dashboard extends Application {
 
     @Override
     public void stop() throws Exception {
+        stopWatcher();
         if (playback != null) playback.stop();
         if (streamInput != null) streamInput.close();
         if (workspace != null) workspace.close();

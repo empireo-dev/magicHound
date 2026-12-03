@@ -29,6 +29,21 @@ final class CliCapture {
         session.accept(chunk).added().forEach(display);
     }
 
+    /** Build a gate keylog from an explicit file and/or the HPMA_GATE_KEYLOG* env, or null. */
+    private static GateKeyLog gateKeys(Path file) throws IOException {
+        if (file == null) {
+            String env = System.getenv("HPMA_GATE_KEYLOG");
+            if (env != null && !env.isBlank()) file = Path.of(env);
+        }
+        Integer udpPort = null;
+        String addr = System.getenv("HPMA_GATE_KEYLOG_ADDR");
+        if (addr != null && !addr.isBlank()) {
+            String portText = addr.contains(":") ? addr.substring(addr.lastIndexOf(':') + 1) : addr;
+            udpPort = Integer.parseInt(portText.trim());
+        }
+        return file != null || udpPort != null ? GateKeyLog.open(file, udpPort) : null;
+    }
+
     private synchronized void finish(boolean partial) throws Exception {
         if (finished) return;
         finished = true;
@@ -82,7 +97,11 @@ final class CliCapture {
                                         args[2],
                                         port,
                                         args.length == 5 ? Integer.parseInt(args[4]) : 0);
-                capture.packets.read(sink);
+                Path keylogFile = null;
+                if (args[0].equals("pcap") && args.length == 5) keylogFile = Path.of(args[4]);
+                try (var keys = gateKeys(keylogFile)) {
+                    capture.packets.read(sink, keys);
+                }
             } else if (args.length == 3) {
                 try (var input = Files.newInputStream(Path.of(args[2]))) {
                     ReadableStream.read(input, sink);

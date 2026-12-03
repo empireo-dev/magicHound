@@ -90,7 +90,11 @@ final class MessageInspector extends VBox {
     }
 
     void show(MessageRow row, CaptureSession.Inspection detail) {
-        title.setText("#" + row.sequence() + "  " + detail.decoded().label());
+        title.setText(
+                "#"
+                        + row.sequence()
+                        + "  "
+                        + (detail.decoded() == null ? row.label() : detail.decoded().label()));
         sections = InspectorText.stages(detail);
         var body = new StringBuilder();
         sections.forEach(

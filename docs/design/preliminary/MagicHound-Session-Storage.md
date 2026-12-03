@@ -2,19 +2,34 @@
 
 ## Saved message
 
-A recorded message stores its direction and the complete original readable application frame extracted from the reassembled traffic. The same rule applies to incoming, outgoing, and unknown messages selected for recording. The frame is the source of truth for inspection. Transport packets and intermediate or decoded representations are outside the saved-message payload.
+The automatic monitor records two kinds of evidence, under the same Track/Record controls:
+
+- **Transport records:** original TCP segment payloads or UDP datagram payloads, before reassembly, decryption, decompression, or protocol decoding. Unknown protocols, TCP retransmissions, partial segments, empty datagrams, and TCP control segments are retained when selected. TCP sequence and acknowledgement numbers, flags, interface ID, and declared payload length accompany the bytes. Incomplete or malformed payload lengths are marked for inspection without discarding the captured bytes.
+- **Gate frames:** complete readable application frames, retaining the length prefix, operation ordinal and serialized body. These supplement the raw TCP evidence after Gate transport decoding. Unknown and decode-failed Gate frames are stored in the same way as known frames.
+
+Every row retains its timestamp, connection ID and direction. Cached labels and summaries are derived data; original payload/frame bytes are the evidence. This is not a full PCAP: Ethernet/IP headers, TCP options and checksums are not retained. Diagnostic Gate stream/manual PCAP inputs still produce readable Gate frames only.
+
+The selector exposes **TCP → Unknowns**, **UDP → Unknowns**, and **Gate → Transport**. Once the handshake identifies Gate, subsequent segments use Gate Transport; earlier segments retain their classification at capture time. Keep all three selected when a full transport sequence is required. Application message boundaries are unknown for generic TCP and are not invented by the recorder.
 
 ## Browsing and inspection
 
 Cache the message type and the small set of arguments used in dashboard rows so sessions can open and scroll without decoding each frame. These values are display data derived from the frame. When MagicHound opens a session, the dashboard uses the cached values. When the application processes a frame, it refreshes that row's cached type and summary from the result. Opening a session does not trigger a full reprocessing pass. The application owns the schemas and decoding logic. The session contains no bundled schemas.
 
-When a researcher inspects a row, MagicHound uses the stored frame, its saved connection context, and the application's current definitions to reconstruct the stages it can display. Stages before the retained frame are unavailable for saved messages. The app shows the interpretation it can determine and marks unknown stages or fields accordingly.
+When a researcher inspects a row, MagicHound uses the stored frame, its saved connection context, and the application's current definitions to reconstruct the stages it can display. Transport records expose their original payload and capture metadata without attempting Gate decoding. Readable Gate rows expose the existing frame/Protobuf/RPC stages. Rows on the same connection share a connection ID; no one-to-one packet-to-message boundary is implied. The app shows the interpretation it can determine and marks unknown stages or fields accordingly.
 
 New classifiers can resolve messages that were unknown when recorded, provided the saved context is sufficient. Older recordings can remain partly interpretable when context is missing. The recording format can evolve with the app.
 
 ## Connection context
 
 Each messaging system defines the connection data needed to interpret a readable frame and represents it in a system-specific in-memory class. The working session saves these contexts in their own SQLite tables. Each recorded message references the applicable context by ID. When a message is reopened, the decoder loads that context so it can interpret the frame without replaying earlier messages. `GateConnectionContext` represents the same logical entity in Java and in its corresponding SQLite table. Its initial fields include the RPC method-index salt. Gate's context follows the protocol state used by the actual connection. When Gate resets that state on reconnect, MagicHound creates a new context with a new ID. Previously recorded messages keep their original context IDs.
+
+### Implemented SQLite layout
+
+`message.frame` stores the exact retained bytes. A non-null `message.packet` JSON value identifies a transport record and stores its TCP metadata/interface/declared length; null identifies a readable Gate frame. `message.transport_context` references an immutable JSON snapshot in `connection_context`. This snapshot contains the transport, concrete local/remote endpoints, selected executable and owner PID, recognized protocol, and Gate seed/key when available. `connection_latest` references the most recently learned snapshot for each recorded connection. This keeps keys delivered after the last recorded packet available without rewriting earlier snapshots.
+
+`message.context` continues to reference the pre-message entity/alias/RPC-salt snapshot in `gate_context`. Raw transport rows also retain the then-known Gate context, where applicable. Catalog IDs and directional catalog tags are unchanged by the unified Gate selector.
+
+Older Gate-only bundles open through additive schema migration in an extracted working copy. They cannot acquire transport bytes that were never captured. Reprocessing skips raw transport rows and rebuilds readable Gate classification as before. The saved bundle itself is changed only by Save/Save As.
 
 ## Sequences and gameplay state
 

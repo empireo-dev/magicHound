@@ -31,7 +31,6 @@ class GateWorkflowTest {
     @Test
     void knownAndUnknownFramesSurviveSelectiveRecordingAndRandomAccess() throws Exception {
         var preset = new DashboardPreset();
-        preset.select("client_to_server", false, false);
         preset.select("server_to_client::Gate::entity_lifecycle", false, false);
         var bundle = dir.resolve("selective.mhs");
         var rows = new ArrayList<MessageRow>();
@@ -41,7 +40,7 @@ class GateWorkflowTest {
             session.recording(true);
             for (var chunk : sample) rows.addAll(session.accept(chunk).added());
             session.finishInput();
-            assertFalse(rows.stream().anyMatch(r -> r.direction() == Direction.C2S));
+            assertTrue(rows.stream().anyMatch(r -> r.direction() == Direction.C2S));
             assertFalse(rows.stream().anyMatch(r -> r.label().equals("create_entity")));
             for (var row : rows) originals.put(row.sequence(), session.inspect(row).frame());
             session.save(bundle);
@@ -67,7 +66,7 @@ class GateWorkflowTest {
             assertTrue(d.target().startsWith("ClientAvatar"));
             assertTrue(d.selector().startsWith("#"));
             assertTrue(saved.stream().anyMatch(r -> r.label().contains("unmapped_walk_sample")));
-            assertEquals(false, opened.preset().tracked("client_to_server::Gate"));
+            assertEquals(false, opened.preset().tracked("Gate::entity_lifecycle"));
         }
     }
 

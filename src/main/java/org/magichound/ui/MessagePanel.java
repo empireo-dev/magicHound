@@ -63,10 +63,7 @@ final class MessagePanel extends VBox {
                             }
                         });
         column("Time", 95, r -> TIME.format(r.time()));
-        column(
-                "Flow",
-                54,
-                r -> r.direction() == org.magichound.gate.Direction.C2S ? "C → G" : "G → C");
+        column("Flow", 54, r -> r.direction() == org.magichound.gate.Direction.C2S ? "Out" : "In");
         column("Message", 170, MessageRow::label);
         column("Summary", 145, MessageRow::summary);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);

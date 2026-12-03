@@ -33,7 +33,7 @@ final class CatalogTree extends VBox {
         for (String tag : tags) {
             String key = "";
             var parent = root;
-            for (String part : tag.split("::")) {
+            for (String part : DashboardPreset.groupKey(tag).split("::")) {
                 key = key.isEmpty() ? part : key + "::" + part;
                 var node = index.get(key);
                 if (node == null) {
@@ -136,7 +136,7 @@ final class CatalogTree extends VBox {
                     tree.getSelectionModel().select(found);
                     tree.scrollTo(tree.getRow(found));
                 });
-        var title = new Label("Message catalog");
+        var title = new Label("Traffic groups");
         title.getStyleClass().add("section-title");
         getChildren().addAll(title, search, new Label("Track   Record"), tree);
         setSpacing(7);
