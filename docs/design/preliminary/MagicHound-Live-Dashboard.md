@@ -2,7 +2,7 @@
 
 ## Overview
 
-MagicHound uses one dashboard to watch live traffic and review saved messages. Its message tree defines what to track and record. Researchers drag groups or individual types into panels, then navigate their messages with a shared scrubber.
+MagicHound uses one dashboard to watch live traffic and review saved messages. Its group visibility eyes define what is displayed; recording always saves all supplied traffic. Researchers drag groups or individual types into panels, then navigate their messages with a shared scrubber.
 
 The first desktop GUI supports multiple message views in that dashboard. The CLI exposes output from the same tracking and recording core for test runs and inspection.
 
@@ -10,15 +10,15 @@ The first desktop GUI supports multiple message views in that dashboard. The CLI
 
 | Element | Purpose |
 | --- | --- |
-| Message tree and panels | Choose message groups and types, arrange live feeds, and see message details and recording indicators. |
+| Message tree and panels | Choose message groups and types, arrange live feeds, and see message details. |
 | Record scrubber | Select a message across the combined set shown in the dashboard and align every panel to its timestamp. |
 | Sync scroll and Autoscroll | Link manual scrolling between panels or follow arriving messages across the dashboard. |
-| Message Inspector | Inspect a selected message across its available processing stages and open separate windows for comparison. |
+| Master Inspector | A separate window follows the selected message. Reopen it with the main toolbar button; double-click rows for independent comparison windows. |
 | Dashboard setup | Persist layout and selections, load session setups, and save and navigate presets. |
 
 ## How it comes together
 
-Opening a saved session applies its setup, displays its recorded rows, and pauses global tracking. The dashboard works the same while paused. **Unpause** and **Record** each ask once before continuing the session. Once confirmed, Unpause resumes tracking and Record also begins recording. Archived rows retain their page icons alongside newly tracked rows.
+Opening a saved session applies its setup, displays its recorded rows, and pauses global tracking. The dashboard works the same while paused. **Resume tracking** resumes forwarding; **Record** starts recording all traffic independently, without another continuation prompt. Startup has no session open, and Record is disabled until New Session or Open selects a file. There are no per-message recording or archive icons. Track filters can hide and reveal recorded history without deleting it.
 
 The scrubber covers the single ordered list of messages shown across the panels, including archived and live rows. With Autoscroll on, the panels and scrubber follow the live edge. Scrolling back disables following across the dashboard. The Autoscroll toggle jumps back to the live edge and resumes following.
 

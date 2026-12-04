@@ -1,4 +1,4 @@
-"""Build Magic Hound's Gate operation table and packaged catalog from the message library."""
+"""Build Magic Hound's operation table and packaged catalog from the message library."""
 import argparse
 import gzip
 import json
@@ -43,7 +43,7 @@ def collect(db):
     for mid, title, tag, scheme, path in db.execute("""
         SELECT message.message_id, message.display_name, full_tag, argument_scheme_id, message.argument_input_path
         FROM message_index JOIN message ON message.message_id=message_index.message_id
-        WHERE message.system='Gate' ORDER BY message.message_id
+        WHERE message.system IN ('Gate','MMO') ORDER BY message.message_id
     """):
         types.append(dict(id=mid, title=title, tag=tag, scheme=scheme or 0,
                           input=json.loads(path) if path else [], previews=previews.get(mid, [])))
@@ -61,7 +61,29 @@ def collect(db):
         """, (prefix + "frame-op",)):
             operations.append((direction, ordinal, name, body))
     assert types and operations and all(methods.values()) and all(names.values())
-    return dict(types=types, methods=methods, names=names, bindings=arguments(db)), operations
+    steps = {sid: dict(scheme=scheme, kind=kind, path=json.loads(path), output=out,
+                       next=next_id, message=mid)
+             for sid, scheme, kind, path, out, next_id, mid in db.execute('''
+                 SELECT step_id,scheme_ref,kind,input_path,output_name,next_step_id,message_id
+                 FROM classification_step JOIN scheme USING(scheme_id)''')}
+    tables = {}
+    for scheme, selector, label, mid, next_id in db.execute('''
+            SELECT scheme_ref,selector,resolved_label,message_id,next_step_id
+            FROM dispatch_entry JOIN scheme USING(scheme_id)
+            WHERE scheme_ref LIKE 'dispatch-mmo-%' '''):
+        tables.setdefault(scheme, {})[str(selector)] = dict(label=label, message=mid, next=next_id)
+    expansions = {}
+    for mid, name, path, cardinality, output, step in db.execute('SELECT * FROM message_expansion'):
+        expansions.setdefault(mid, []).append(dict(name=name, path=json.loads(path),
+            cardinality=cardinality, output=output, step=step))
+    # Shared Gate calls can enter purpose-specific dispatch before falling back to Gate.
+    scoped = {}
+    for direction in ('c2s', 's2c'):
+        scoped[direction] = dict(db.execute('''SELECT selector,next_step_id FROM dispatch_entry
+            JOIN scheme USING(scheme_id) WHERE scheme_ref=? AND next_step_id IS NOT NULL''',
+            ('dispatch-gate-' + direction + '-entity-method',)))
+    return dict(types=types, methods=methods, names=names, bindings=arguments(db),
+                steps=steps, tables=tables, expansions=expansions, scoped=scoped), operations
 
 
 def main():
@@ -88,7 +110,7 @@ def main():
     (RESOURCES / "gateway.pb").write_bytes(descriptor)
     payload = json.dumps(catalog, ensure_ascii=True, separators=(",", ":")).encode()
     (RESOURCES / "messages.json.gz").write_bytes(gzip.compress(payload, mtime=0))
-    print(f"Imported {len(catalog['types'])} Gate message types and {len(operations)} operations.")
+    print(f"Imported {len(catalog['types'])} Gate/MMO message types and {len(operations)} Gate operations.")
 
 
 if __name__ == "__main__":

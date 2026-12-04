@@ -10,18 +10,17 @@ import java.nio.channels.*;
 import java.nio.file.*;
 import java.util.*;
 
-/** A local working database survives pauses, saves, and application restarts. */
+/** Application preferences plus an explicitly opened, continuously saved session file. */
 final class Workspace implements AutoCloseable {
     private final Path directory;
     private final FileChannel lockChannel;
     private final FileLock lock;
     private final MessageCatalog catalog;
-    private Path database;
+    final List<Path> recents = new ArrayList<>();
     Path destination;
     String name;
     Path targetExecutable;
-    String captureInterface = "Automatic";
-    String captureInterfaceName = "Automatic";
+    String captureInterface = "Automatic", captureInterfaceName = "Automatic";
     CaptureSession run;
 
     Workspace(Path directory, MessageCatalog catalog) throws Exception {
@@ -35,34 +34,38 @@ final class Workspace implements AutoCloseable {
         lock = lockChannel.tryLock();
         if (lock == null) {
             lockChannel.close();
-            throw new IOException("The working session is already open");
+            throw new IOException("Magic Hound is already open");
         }
-        var state =
-                Files.exists(stateFile())
-                        ? JsonParser.parseString(Files.readString(stateFile())).getAsJsonObject()
-                        : new JsonObject();
-        String filename =
-                state.has("database")
-                        ? state.get("database").getAsString()
-                        : UUID.randomUUID() + ".sqlite";
-        database = directory.resolve(filename).normalize();
-        if (!directory.equals(database.getParent()))
-            throw new IOException("Invalid working database path");
-        destination =
-                state.has("destination") ? Path.of(state.get("destination").getAsString()) : null;
-        name = state.has("name") ? state.get("name").getAsString() : null;
-        if (state.has("targetExecutable"))
-            targetExecutable = Path.of(state.get("targetExecutable").getAsString());
-        if (state.has("captureInterface"))
-            captureInterface = state.get("captureInterface").getAsString();
-        if (state.has("captureInterfaceName"))
-            captureInterfaceName = state.get("captureInterfaceName").getAsString();
-        var preset =
-                state.has("preset")
-                        ? DashboardPreset.parse(state.get("preset").toString())
-                        : new DashboardPreset();
-        run = new CaptureSession(catalog, new SessionStore(database), preset);
-        persist();
+        try {
+            var state =
+                    Files.exists(stateFile())
+                            ? JsonParser.parseString(Files.readString(stateFile()))
+                                    .getAsJsonObject()
+                            : new JsonObject();
+            if (state.has("targetExecutable"))
+                targetExecutable = Path.of(state.get("targetExecutable").getAsString());
+            if (state.has("captureInterface"))
+                captureInterface = state.get("captureInterface").getAsString();
+            if (state.has("captureInterfaceName"))
+                captureInterfaceName = state.get("captureInterfaceName").getAsString();
+            if (state.has("recents"))
+                for (var entry : state.getAsJsonArray("recents")) {
+                    var path = Path.of(entry.getAsString()).toAbsolutePath().normalize();
+                    if (!recents.contains(path) && recents.size() < 10) recents.add(path);
+                }
+            var preset =
+                    state.has("preset")
+                            ? DashboardPreset.parse(state.get("preset").toString())
+                            : new DashboardPreset();
+            // Never restore a hidden working database or reopen the last project implicitly.
+            run = new CaptureSession(catalog, SessionStore.memory(), preset);
+            persist();
+        } catch (Exception ex) {
+            if (run != null) run.close();
+            lock.release();
+            lockChannel.close();
+            throw ex;
+        }
     }
 
     private Path stateFile() {
@@ -70,15 +73,20 @@ final class Workspace implements AutoCloseable {
     }
 
     void persist() throws IOException {
+        try {
+            run.persistPreset();
+        } catch (java.sql.SQLException ex) {
+            throw new IOException(ex);
+        }
         var state = new JsonObject();
-        state.addProperty("database", database.getFileName().toString());
-        if (name != null) state.addProperty("name", name);
         if (targetExecutable != null)
             state.addProperty("targetExecutable", targetExecutable.toString());
-        if (destination != null) state.addProperty("destination", destination.toString());
         state.add("preset", JsonParser.parseString(run.preset.json()));
         state.addProperty("captureInterface", captureInterface);
         state.addProperty("captureInterfaceName", captureInterfaceName);
+        var recent = new JsonArray();
+        recents.forEach(path -> recent.add(path.toString()));
+        state.add("recents", recent);
         var temp = directory.resolve("workspace.tmp");
         Files.writeString(temp, state.toString());
         Files.move(
@@ -88,44 +96,99 @@ final class Workspace implements AutoCloseable {
                 StandardCopyOption.REPLACE_EXISTING);
     }
 
-    void save(Path file) throws IOException {
-        run.save(file);
-        destination = file.toAbsolutePath();
-        name = file.getFileName().toString();
+    private void selected(Path file) throws IOException {
+        destination = file.toAbsolutePath().normalize();
+        name = destination.getFileName().toString();
+        recents.remove(destination);
+        recents.addFirst(destination);
+        while (recents.size() > 10) recents.removeLast();
         persist();
     }
 
-    void replace(Path file) throws Exception {
-        var path = directory.resolve(UUID.randomUUID() + ".sqlite");
-        var opened =
-                file == null
-                        ? new SessionStore.Opened(new SessionStore(path), run.preset)
-                        : SessionStore.open(file, path);
-        var next = new CaptureSession(catalog, opened.store(), opened.preset());
-        var old = run;
-        var previous = database;
-        var oldName = name;
-        var oldDestination = destination;
-        try {
-            next.recordedRows(); // Validate browsing data before replacing a recoverable session.
-            next.tracking(file == null);
-            next.inheritInput(old);
-            run = next;
-            database = path;
-            destination = file;
-            name = file == null ? null : file.getFileName().toString();
+    void create(Path file, boolean includeBuffer) throws Exception {
+        var target = file.toAbsolutePath().normalize();
+        if (Files.exists(target))
+            throw new IOException("Choose a new filename; a session already exists there");
+        if (destination == null && includeBuffer) {
+            run.save(target);
+            var opened = SessionStore.openWritable(target);
+            run.attach(opened.store());
+            selected(target);
+            return;
+        }
+        try (var empty = SessionStore.memory()) {
+            empty.save(target, run.preset);
+        }
+        switchTo(SessionStore.openWritable(target), true);
+        selected(target);
+    }
+
+    /** Save As branches the current file and continues writing into the chosen copy. */
+    void save(Path file) throws IOException {
+        if (destination == null) throw new IOException("Create or open a session first");
+        var target = file.toAbsolutePath().normalize();
+        if (Files.exists(target) && Files.isSameFile(destination, target)) {
             persist();
+            return;
+        }
+        run.save(target);
+        try {
+            var opened = SessionStore.openWritable(target);
+            run.attach(opened.store());
+        } catch (java.sql.SQLException ex) {
+            throw new IOException(ex);
+        }
+        selected(target);
+    }
+
+    void replace(Path file) throws Exception {
+        var target = file.toAbsolutePath().normalize();
+        if (destination != null && Files.isSameFile(destination, target)) return;
+        var opened = SessionStore.openWritable(target);
+        try {
+            opened.store().reprocess(catalog);
         } catch (Exception ex) {
-            run = old;
-            database = previous;
-            destination = oldDestination;
-            name = oldName;
-            next.close();
-            Files.deleteIfExists(path);
+            opened.store().close();
             throw ex;
         }
+        switchTo(opened, false);
+        selected(target);
+    }
+
+    void closeSession() throws Exception {
+        if (destination == null) return;
+        persist();
+        switchTo(new SessionStore.Opened(SessionStore.memory(), run.preset), true);
+        destination = null;
+        name = null;
+        persist();
+    }
+
+    private void switchTo(SessionStore.Opened opened, boolean live) throws Exception {
+        CaptureSession next;
+        try {
+            next = new CaptureSession(catalog, opened.store(), opened.preset());
+            next.recordedRows();
+        } catch (Exception ex) {
+            opened.store().close();
+            throw ex;
+        }
+        var old = run;
+        try {
+            old.persistPreset();
+            old.recording(false);
+            next.tracking(live);
+        } catch (Exception ex) {
+            try {
+                next.close();
+            } catch (Exception close) {
+                ex.addSuppressed(close);
+            }
+            throw ex;
+        }
+        next.inheritInput(old);
+        run = next;
         old.close();
-        Files.deleteIfExists(previous);
     }
 
     public void close() throws Exception {

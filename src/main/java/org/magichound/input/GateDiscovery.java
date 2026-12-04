@@ -1,6 +1,7 @@
 package org.magichound.input;
 
 import org.magichound.gate.Direction;
+import org.magichound.gate.GateFrameReader;
 
 import java.io.*;
 import java.nio.*;
@@ -173,7 +174,20 @@ public final class GateDiscovery implements AutoCloseable {
     }
 
     private void emit(Candidate c, Direction d, Instant time, byte[] bytes) throws Exception {
+        c.frames.get(d).accept(bytes, frame -> c.completed++);
         sink.accept(new InputChunk(c.id, d, time, bytes));
+    }
+
+    /** A verified Gate stream with no captured bytes still awaiting assembly. */
+    public boolean settled(String connection) {
+        var c = flows.get(connection);
+        return c != null
+                && !c.rejected
+                && c.transport != null
+                && c.completed > 0
+                && !c.transport.incomplete()
+                && c.readers.values().stream().noneMatch(TcpReassembler::incomplete)
+                && c.frames.values().stream().noneMatch(GateFrameReader::incomplete);
     }
 
     private static boolean handshake(byte[] bytes, boolean reply) throws IOException {
@@ -259,6 +273,8 @@ public final class GateDiscovery implements AutoCloseable {
         final List<InputChunk> pending = new ArrayList<>();
         final EnumMap<Direction, TcpReassembler> readers = new EnumMap<>(Direction.class);
         final EnumMap<Direction, ByteArrayOutputStream> probes = new EnumMap<>(Direction.class);
+        final EnumMap<Direction, GateFrameReader> frames = new EnumMap<>(Direction.class);
+        long completed;
         int buffered, pendingSize;
         boolean owned, rejected, closed;
         long touched = System.nanoTime();
@@ -270,6 +286,7 @@ public final class GateDiscovery implements AutoCloseable {
             this.remote = remote;
             for (var d : Direction.values()) {
                 readers.put(d, new TcpReassembler());
+                frames.put(d, new GateFrameReader());
                 probes.put(d, new ByteArrayOutputStream());
             }
         }

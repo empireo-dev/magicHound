@@ -7,9 +7,10 @@ import java.util.*;
 /** Disabled switches are sparse. Children keep their own selections when a parent is disabled. */
 public final class DashboardPreset {
     public final Set<String> untracked = new HashSet<>();
-    public final Set<String> unrecorded = new HashSet<>();
     public final List<String> panels = new ArrayList<>(List.of("", "Gate"));
-    public final Map<String, Integer> heights = new HashMap<>();
+    public final Map<String, Double> panelHeights = new HashMap<>();
+    public final Map<Integer, List<Double>> columnDividers = new HashMap<>();
+    public final Map<Integer, List<List<String>>> panelLayout = new HashMap<>();
     public boolean sync = true;
     public boolean follow = true;
 
@@ -17,7 +18,7 @@ public final class DashboardPreset {
     public static String groupKey(String tag) {
         for (String direction : List.of("client_to_server", "server_to_client")) {
             if (tag.equals(direction)) return "Gate";
-            if (tag.startsWith(direction + "::Gate")) return tag.substring(direction.length() + 2);
+            if (tag.startsWith(direction + "::")) return tag.substring(direction.length() + 2);
         }
         return tag;
     }
@@ -45,17 +46,14 @@ public final class DashboardPreset {
         return enabled(tag, untracked);
     }
 
-    public boolean recorded(String tag) {
-        return tracked(tag) && enabled(tag, unrecorded);
+    public boolean tracked(MessageRow row) {
+        return tracked(row.tag()) || row.children().stream().anyMatch(c -> tracked(c.tag()));
     }
 
-    public void select(String key, boolean recordSwitch, boolean on) {
+    public void select(String key, boolean on) {
         key = groupKey(key);
-        var disabled = recordSwitch ? unrecorded : untracked;
-        if (on) disabled.remove(key);
-        else disabled.add(key);
-        if (recordSwitch && on) untracked.remove(key);
-        if (!recordSwitch && !on) unrecorded.add(key);
+        if (on) untracked.remove(key);
+        else untracked.add(key);
     }
 
     public String json() {
@@ -64,21 +62,22 @@ public final class DashboardPreset {
 
     public static DashboardPreset parse(String text) {
         var p = new Gson().fromJson(text, DashboardPreset.class);
-        if (p == null
-                || p.panels == null
-                || p.panels.contains(null)
-                || p.untracked == null
-                || p.unrecorded == null)
+        if (p == null || p.panels == null || p.panels.contains(null) || p.untracked == null)
             throw new IllegalArgumentException("Invalid dashboard preset");
         migrate(p.untracked);
-        migrate(p.unrecorded);
+        p.untracked.remove(""); // Removed All Traffic filter must not leave every group locked off.
+        // Gson ignores the removed legacy unrecorded field: it cannot restrict recording.
         var panels = p.panels.stream().map(DashboardPreset::groupKey).distinct().toList();
         p.panels.clear();
         p.panels.addAll(panels);
-        var heights = new HashMap<String, Integer>();
-        p.heights.forEach((key, value) -> heights.merge(groupKey(key), value, Math::max));
-        p.heights.clear();
-        p.heights.putAll(heights);
+        // Old row-span heights are intentionally ignored; current sizes are logical pixels.
+        p.panelHeights
+                .entrySet()
+                .removeIf(
+                        e ->
+                                e.getValue() == null
+                                        || !Double.isFinite(e.getValue())
+                                        || e.getValue() < 96);
         return p;
     }
 

@@ -66,6 +66,21 @@ public final class GateTransport implements AutoCloseable {
         return keyMissing;
     }
 
+    /** True until all supplied bytes reach a frame/transform boundary. */
+    public boolean incomplete() {
+        if (!pending.isEmpty()) return true;
+        for (var st : dirs.values()) {
+            if (st.clear.size() != 0
+                    || st.encRaw.size() != 0
+                    || st.dec.size() != 0
+                    || st.probe.size() != 0) return true;
+            if (st.inflater != null
+                    && !(st.inflater.finished() && st.inflater.getRemaining() == 0)
+                    && !(st.inflater.needsInput() && st.compressedTail == 0x0000ffff)) return true;
+        }
+        return false;
+    }
+
     private DirState state(Direction direction) {
         return dirs.computeIfAbsent(direction, d -> new DirState());
     }
@@ -192,6 +207,7 @@ public final class GateTransport implements AutoCloseable {
             return;
         }
         if (st.inflater == null) st.inflater = new Inflater();
+        for (byte b : bytes) st.compressedTail = (st.compressedTail << 8) | (b & 0xff);
         st.inflater.setInput(bytes);
         var output = new ByteArrayOutputStream();
         var window = new byte[8192];
@@ -265,5 +281,6 @@ public final class GateTransport implements AutoCloseable {
         final ByteArrayOutputStream probe = new ByteArrayOutputStream();
         int tailMode = UNDECIDED;
         Inflater inflater;
+        int compressedTail;
     }
 }

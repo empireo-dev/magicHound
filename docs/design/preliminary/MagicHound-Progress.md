@@ -1,8 +1,130 @@
 # MagicHound progress and milestones
 
+## Explicit session files and continuous saving — 4 December 2026
+
+Startup now has no session open. The Session menu provides New Session, Open, ten Recents, Save As and Close Session; Discard and Save are removed. Record is disabled without a file. Monitoring continues into a bounded 64 MiB memory buffer without a hidden disk database. New Session chooses an explicit filename and defaults to saving buffered traffic, with discard and cancel alternatives. Hidden/paused display traffic is included. Closing a session returns to an empty buffer; restarting never silently reopens a session.
+
+Native `.mhs` files are now live SQLite databases containing messages, contexts, events and the dashboard preset. Recording commits directly to the selected file, and setup changes persist continuously. Save As makes a consistent backup and continues into that branch without stopping recording. Open pauses recording and forwarding for review. Switching files preserves live protocol context and partial assembly. The CLI reads a consistent private backup of native files; old ZIP captures remain readable and the GUI imports them only into an explicitly chosen editable file. Existing old captures and hidden working files are not rewritten or deleted automatically.
+
+Regression coverage verifies no implicit session creation, the Record guard, buffer inclusion/discard and eviction, immediate visibility of committed writes, independent Save As branches, setup persistence, Close/restart behavior, ten unique recents and failed-open preservation. GUI coverage checks disabled/enabled Record and the revised menu; existing context tests verify partial Gate input survives a session switch.
+
+Verification: `test installDist --offline` passed with **91 tests: 88 passed, 3 optional live Npcap checks skipped, zero failures**. The rebuilt distribution contains the new session lifecycle.
+
+## Drag views between column stacks — 4 December 2026
+
+View headers now initiate MOVE drags. A green insertion marker previews the target slot in the same column or another column, including empty-column drop targets. Views remain in ordered stacks; moving a view closes its previous gap without redistributing unrelated views. Edge scrolling supports destinations beyond the viewport. Escape/outside drops leave the stored arrangement unchanged, and drag state is cleaned up on completion and shutdown. Table selection/double-click behavior, height handles and column dividers remain independent.
+
+Presets retain `panelLayout` per column count, in addition to heights and width dividers. Moves reuse the existing view/table objects and retain selected messages. Narrow/wide layouts restore their saved assignments; removed views cannot reappear through stale layout entries. Context-menu **Move view up/down** uses the same insertion logic.
+
+Regression checks cover cross-column moves, upward/downward same-column insertion, no-op/invalid targets, empty columns, selection/height retention, preset serialization, responsive restoration and removed views. Native input verification was unavailable: the JavaFX mouse driver delivered no input and the Computer Use service returned `Transport closed`. This is a verification limitation, not a passing gesture test.
+
+Verification: `test installDist --offline` passed with **87 tests: 84 passed, 3 optional live Npcap checks skipped, zero failures**. Rendered previews confirmed the insertion marker and cross-column result while retaining selected-message highlighting and view heights.
+
+## Separate Master Inspector — 4 December 2026
+
+Moved the shared inspector into a reusable **Master Inspector** window. The main toolbar opens/restores it, while selecting messages or using the scrubber continues updating it even when hidden. Closing it does not cause subsequent selections to reopen it automatically. Removing the embedded inspector and vertical split gives the message views the full main workspace height. Double-click and **Open window** still create independent inspectors that retain their own message and stage. The application closes owned inspector windows on shutdown.
+
+Documentation and GUI regression coverage now distinguish the main dashboard, the selection-following master, and frozen comparison windows. Coverage checks close/select/reopen, singleton behavior, double-click comparisons and raw transport browsing from the detached master.
+
+Verification: the JavaFX dashboard regression and `installDist --offline` passed. Rendered previews confirmed the full-height main message field and the separate Master Inspector layout.
+
+## Compact message views and resizable columns — 4 December 2026
+
+Removed table timestamps and panel Track checkboxes. Shorter headers show selected-message time, falling back to the latest visible message; hover shows the complete timestamp. The untitled narrow direction column uses green right arrows for incoming and red left arrows for outgoing traffic, with direction tooltips. Group eyes remain the visibility controls.
+
+Replaced occupied-grid-row placement and row-span sizing with column stacks. Standard vertical split-pane dividers resize all views in a column together. Vertical panel dividers resize continuously in logical pixels: fitted stacks exchange height with the next panel, while an overflowing field moves lower panels without changing their heights. Size changes render during dragging and persist on release. Presets save pixel heights and divider positions per column count; obsolete row-span sizes are ignored. The removed All Traffic filter cannot leave a loaded preset globally locked off.
+
+Regression coverage checks selected/latest header times, direction tooltips, fitted neighbor resizing, scrolling-mode height preservation, shared column widths and preset persistence. Rendered fitted and scrolling previews confirm the compact layout. See [view layout](MagicHound-Dashboard-Panels.md) for the current behavior.
+
+Verification: `test installDist --offline` passed with **87 tests: 84 passed, 3 optional live Npcap checks skipped, zero failures**. Both fitted and scrolling JavaFX previews were visually checked. The runnable distribution includes the new layout.
+
+## Compact group selector — 4 December 2026
+
+Replaced left-hand group checkboxes with compact right-aligned eye toggles: no outline, green fill when visible, dull red fill when hidden. Row separators keep names associated with their controls; framed larger top-level headings and contrasting second-level category backgrounds clarify the hierarchy. The redundant All Traffic selector row and extra Track legend are removed. Long names truncate with path tooltips, and the eye column stays aligned across indentation levels and narrow panel widths.
+
+Filtering and recording still use the existing selection model. Parent-off state preserves descendants’ selections; children display dim red eyes until the parent is restored. Context menus, drag-to-panel, double-click-to-panel and keyboard toggling remain available. The All traffic message view and master tracking control remain separate from the group selector.
+
+Verification: the existing JavaFX dashboard regression passed; rendered previews at 320 px and 220 px confirmed right-edge alignment, distinct hierarchy styling, readable on/off eye states and name truncation. The runnable distribution was rebuilt.
+
+## Gate TCP uses the assembled-message log — 4 December 2026
+
+Gate now follows the same presentation rule as direct links: complete messages replace verified transport rows in the log, while original segments stay recorded and accessible through **Raw transport** in the message inspector. The shared packet browser includes connection control and retransmissions, with original bytes, IDs, endpoints, direction and TCP metadata. Gate evidence is connection-wide; no exact message-parent association is claimed for compressed stream segments.
+
+The verification pass reuses Gate discovery/reassembly/decryption and matches its readable frames against actual session messages before folding a complete range. Unknown protocols, midstream captures, key waits, gaps, incomplete payloads/transforms/frames and mismatched output stay visible. Classification success is not required for a structurally complete Gate message. Track remains the sole display filter and Record still saves all evidence. Startup and archive replay apply the same rule; CLI raw-evidence queries remain unchanged.
+
+The latest 14:58 capture retains all **855 Gate messages**, folds **1,664 Gate TCP segments** into the inspector, and keeps **1,769 other TCP segments** visible. All **171 direct RPCs**, **651 retained direct datagrams** and **425 unrelated unknown UDP records** retain their previous behavior. The source recording still contains **5,535 records**.
+
+Verification: `test installDist --offline` passed with **87 tests: 84 passed, 3 optional live Npcap checks skipped, zero failures**. Regression checks cover live/reopened Gate inspection, byte preservation, late keys, gaps, midstream captures, output mismatches, partial ciphertext and split continuous-zlib flush markers, hidden unrecorded raw evidence, and JavaFX log/filter/packet-browser behavior.
+
+## Transport folding correction — 4 December 2026
+
+The initial folding implementation hid only 211 of the latest capture’s 651 MMO datagrams; 440 ACKs, retransmissions, controls and FEC shards remained visible. This was insufficient for the intended message log. The corrected decoder accounts for validated transport ranges and folds their transport records once there are no outstanding gaps, key waits, fragments or partial frames. Failed/unrecognized inputs remain visible. Original bytes and record IDs stay unchanged.
+
+The inspector retains exact per-message source references and adds **Transport datagrams**, a packet browser for the complete retained transport of that direct connection. Ancillary packets are labeled by transport role without fabricating message-parent links. Both archive opening and workspace startup reprocess saved evidence, so restoring the previous working session also applies the correction. Regression coverage includes ACKs, retransmissions, late FEC parity, the packet browser and the real 14:58 capture.
+
+Verification: `test installDist --offline` passed with **81 tests: 78 passed, 3 optional live Npcap checks skipped, zero failures**. On the latest capture, all 651 MMO transport datagrams fold out of the log, all 171 assembled RPCs remain, and all 425 unrelated unknown UDP records stay visible. All 651 transport records remain available in the inspector’s connection packet browser.
+
+
+## Assembled messages replace constituent log rows — 4 December 2026
+
+The dashboard now folds linked raw datagrams into assembled direct-message rows, both live and when opening a saved capture. All original packet records remain unchanged in the recording. The inspector's **Source datagrams** section exposes their exact payloads and capture metadata. Unassembled/unknown traffic stays visible; packets with pending frame data are folded only after that assembly completes. Track filters continue to control the resulting message view, without additional filter controls or per-message recording rules. Agent CLI evidence queries/exports retain the raw records and stable references.
+
+Hidden source packets are also retained within bounded unrecorded live history for inspecting a selected assembled message. Missing/expired evidence is explicitly marked. Coverage includes five-fragment replacement, persistence and exact raw-byte inspection, hidden unrecorded sources, partially assembled packets, the latest capture and JavaFX log/inspector behavior. See [presentation contract](../../Direct-Link.md#log-presentation-and-raw-evidence).
+
+Verification: `test installDist --offline` passed with **79 tests: 76 passed, 3 optional live Npcap tests skipped, zero failures**. The JavaFX test verifies that five arriving datagrams become one message row, their original bytes appear in the inspector, and toggling Track does not restore duplicate rows. The latest saved capture keeps all 171 assembled RPCs and all 425 unrelated unknown UDP records visible while retaining every source packet in storage.
+
+
+## New live-capture audit — 4 December 2026
+
+The 14:58 recording already contains 171 assembled direct RPCs from 651 MMO UDP datagrams on four links. Independent reassembly/decryption matches every body byte for byte, with no retained gaps, unfinished fragments or failed parity. Raw datagrams remain visible as preserved transport evidence. Found a stale Unknown label on one early `request_seed` and false-positive KCP diagnostics on separate timestamp-echo probes; neither loses MMO messages. There are also 26 ambiguous nested receiver references and 99 other-protocol UDP datagrams requiring separate classification research. See [capture audit](../../Direct-Link-Capture-2026-12-04.md). This investigation made no code or recording changes.
+
+
+## Shared direct-link wire decoding — 4 December 2026
+
+Implemented the [wire handoff](../../../../network-research/direct-link-wire.md) as reusable `org.magichound.direct` transport/RPC layers, independent of MMO purpose. MH control/FEC negotiation, XOR recovery/parity, command-aware KCP bundles, reliable ordering/fragments/deduplication, independent RC4/zlib states and framed MessagePack now feed live capture and saved-session replay. Late keys resume queued deliveries; decoded seed/instance/avatar plus binding/channel checks verify key association. MMO expansion reuses the Gate catalog path; battle and other direct purposes retain generic direct context without inheriting MMO service IDs.
+
+Original datagrams and derived application frames remain separate evidence, with source-record/KCP references and immutable direct metadata. Track remains the sole display filter and does not affect recording or transport state. GUI opening and CLI replay rebuild derived frames without duplicates; CLI adds `--kind direct`, direct context/provenance and transport diagnostics. MMO Context reflects decoded bind replies and direct scene configuration.
+
+Acceptance: the 22:10 saved session yields all **134 RPCs, including 128 encrypted**, from its two keyed links. All plaintext bodies match the independent research decoder byte for byte. Details and remaining direct TCP/legacy KCP/OpenFEC/Zstd/AOI boundaries are documented in [Direct-Link.md](../../Direct-Link.md). Earlier entries below describe historical limitations superseded by this implementation.
+
+Verification: `test installDist --offline` passed with **75 tests: 72 passed, 3 optional live Npcap checks skipped, zero failures**. The installed CLI returned 134 `kind: direct` records with provenance; the original archive SHA-256 remained `eac7fe7a20557b4ff6053dd7b16203356bca95c4c2597fdaefd61efe1648109c`.
+
+
+## Direct-key display correction — 3 December 2026
+
+The 22:10 session saved both direct-link keys on their correct UDP connections, but MMO Context did not report availability: the producer uses `SpaceDirectLinkProxy` while the consumer checked only the example name `SpaceDirect`. Both names now identify the space purpose; battle keys remain excluded. Raw producer type strings and stored key records are unchanged. Regression coverage exercises the actual producer name and battle isolation. This was an MMO context/display mismatch, not failed key capture or decryption.
+
+
+## Direct-link key ingestion — 3 December 2026
+
+UDP 52000 accepts `hpma-direct` v1 records in a store isolated from Gate keys. Unique PID/remote/transport/time matches attach complete key records to immutable transport contexts. Latest connection snapshots retain late keys. SpaceDirect availability feeds MMO Context; all purposes/channels retain their own metadata. Inspector and CLI context views expose the records (`--keys` required for CLI key values). Same-endpoint ambiguity is left pending; unmatched keys currently remain in memory. Native payload framing/cipher decoding is unchanged. See the README's Direct-link client keys section for association limits.
+
+
+## Record everything; Track filters the view — 3 December 2026
+
+This supersedes the selective-recording behavior described in earlier progress entries. The master Record control now saves every captured raw TCP/UDP payload and readable frame, including hidden, unknown, failed and MMO traffic. Pausing live tracking does not pause recording; starting recording does not force tracking on. Existing Track checkboxes filter live and saved history, and enabling a group can reveal its previously hidden saved messages.
+
+Removed per-group Record checkboxes, recording-selection events, message dots/archive icons and panel recording borders. Status reports the global recording state and saved/displayed counts. Presets contain view selections only; obsolete recording exclusions are ignored. No old captures are rewritten. The raw/context storage model and global recording size limit remain unchanged.
+
+Verification: `test installDist --offline` passed with **58 tests: 55 passed, 3 optional live Npcap tests skipped, zero failures**. Tests cover all-hidden recording with the live display paused, failed/unknown frames, TCP/UDP (including empty datagrams), exact-byte/context preservation on reopen, view filter changes, and removal of recording controls/indicators from JavaFX. The rendered dashboard was visually checked and the runnable distribution rebuilt.
+
+Earlier entries below describe implementation history, including the now-replaced selective-recording design.
+
+
+## MMO Space classification and context — 3 December 2026
+
+Magic Hound now imports all 672 MMO catalog types as well as Gate types, retaining existing IDs that moved from Gate to MMO. Shared GUI/CLI decoding expands routing batches and nested manager operations, keeps unknown/malformed children, and reports ambiguous receiver candidates. Inner-type tracking and recording preserve the complete containing frame and its context once.
+
+The new **MMO Context** row separates configured Gate/direct routing from `_bc_space` bind instructions and observed endpoints. Hidden context traffic continues to update state. Saved snapshots include scene/routing/bind metadata independently of Gate keys; old recordings reconstruct available context on replay. Matching owned raw traffic appears under MMO Transport and remains unframed. Direct cipher/framing, native AOI/beast decoding and active-component resolution remain explicit research boundaries.
+
+The existing 3 December recording yields 56 MMO Gate frames (including two `op_enter_shop` operations) and 631 UDP datagrams matching advertised space endpoints. Its configured route stays unknown because no readable `sync_space_info` is available. [Implementation, context definition and limitations](../../MMO.md).
+
+Verification: `test installDist --offline` completed with **57 tests: 54 passed, 3 optional Npcap integration tests skipped, zero failures**. The populated MMO Context panel was rendered and visually checked at 1280×800. The installed launcher was rebuilt. A final CLI replay still returns 687 MMO-tagged records, and the source archive's SHA-256 remains unchanged.
+
+
 This is the source for development order, milestones, tasks, and progress for MagicHound and Afterlife. Design documents describe how the tools work and link here for sequencing and status.
 
-Last reviewed: 3 December 2026. This status includes the current working-tree implementation.
+Last reviewed: 4 December 2026. This status includes the current working-tree implementation.
 
 ## Development sequence
 
@@ -79,6 +201,14 @@ Reprocessing recovered 1,396 known messages with no decode failures. The remaini
 The sample includes `to_bind_battle`, `start_battle`, and `client_trig_battle_end`. The bind requests a direct link with `use_tcp_direct=false`, consistent with the client's KCP path. The direct battle stream is not present in this Gate-only recording. Five space binds also specify `use_tcp_direct=false`.
 
 Regression tests cover byte-string and named-map salt announcements, initialization salts and defaults while UI tracking is disabled, saved-context reconstruction, and byte-for-byte preservation of both Unknown and decode-failed frames.
+
+### Agent recording analysis CLI — 3 December 2026
+
+Implemented `read SESSION.mhs COMMAND` with JSON/NDJSON summaries, connection listings, filtered/paginated records, detailed inspection, neighboring-message windows, grouped/time-bucket statistics, context lookup, recording events, decoded export, and TCP/UDP transport export. Agent commands use the shared Gate decoder and session inspector, replaying saved context before filtering in an extracted temporary copy. The source bundle and GUI workspace remain unchanged. Structured MessagePack/protobuf values are projected directly by the shared decoder, preserving binary values, extensions, non-string map keys, absent values, and integers beyond JavaScript's exact range. Machine-readable output is UTF-8 even under a legacy Windows console code page.
+
+TCP reconstruction orders segments across sequence wrap, deduplicates matching overlaps, reports conflicting overlaps and missing ranges, and writes separate contiguous binary chunks with source-record references. UDP export preserves every datagram, including empty ones. This does not infer unknown application framing or regenerate readable Gate frames from encrypted raw transport. Commands expose versioned output, decoder/catalog fingerprints, stable recording/sequence IDs, explicit byte output, and optional transport keys. See the [agent CLI reference](../../Agent-CLI.md).
+
+`test installDist` passed: **47 tests passed, zero failures, three opt-in live-capture tests skipped** (50 total). Seven new tests cover typed decoding, legacy context repair before filtering, source preservation, pagination/queries, NDJSON export, TCP wrap/reordering/gaps/conflicts, UDP boundaries, unsigned protobuf numbers, and UTF-8 stdout. The installed launcher was also exercised against the latest 15,374-record / 242-connection capture: summary and RPC inspection succeeded, 54 UDP datagrams and 1,156 directional TCP records exported successfully, and the source bundle's SHA-256 remained unchanged.
 
 ### Next work
 

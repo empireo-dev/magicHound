@@ -7,9 +7,9 @@ import java.io.*;
 import java.util.HexFormat;
 
 /** Decode a single value with bounds before allocating collections advertised by the input. */
-final class PackedValues {
+public final class PackedValues {
     /** Python byte strings and Unicode strings can both represent protocol text. */
-    static String text(Value value) {
+    public static String text(Value value) {
         if (value == null) return null;
         if (value.isStringValue()) return value.asStringValue().asString();
         if (value.isBinaryValue()) {
@@ -31,7 +31,7 @@ final class PackedValues {
                                 key.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
-    static Value decode(byte[] bytes) throws IOException {
+    public static Value decode(byte[] bytes) throws IOException {
         try (var in = MessagePack.newDefaultUnpacker(bytes)) {
             Value value = read(in, bytes.length, 0);
             if (in.hasNext()) throw new IOException("Trailing MessagePack values");

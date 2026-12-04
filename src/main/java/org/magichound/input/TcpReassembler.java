@@ -56,6 +56,10 @@ final class TcpReassembler {
         next += chunk.length;
     }
 
+    boolean incomplete() {
+        return !waiting.isEmpty();
+    }
+
     void finish() throws EOFException {
         if (!waiting.isEmpty()) throw new EOFException("Missing TCP segment before end of capture");
     }

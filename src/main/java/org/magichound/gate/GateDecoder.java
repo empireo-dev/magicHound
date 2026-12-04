@@ -15,10 +15,12 @@ import java.util.*;
 public final class GateDecoder {
     private final MessageCatalog catalog;
     private final RpcNames names;
+    private final MmoDecoder mmo;
 
     public GateDecoder(MessageCatalog catalog) {
         this.catalog = catalog;
         names = new RpcNames(catalog);
+        mmo = new MmoDecoder(catalog);
     }
 
     private static Object field(Message message, String name) {
@@ -50,6 +52,9 @@ public final class GateDecoder {
         DynamicMessage body = null;
         MessageCatalog.Type type = null;
         Map<String, String> args = new LinkedHashMap<>();
+        Map<String, com.google.gson.JsonElement> typedArgs = new LinkedHashMap<>();
+        com.google.gson.JsonElement typedPayload = com.google.gson.JsonNull.INSTANCE;
+        List<MmoMessage> children = List.of();
         try {
             if (frame.length < 6 || in.getInt() != frame.length - 4)
                 throw new IOException("Invalid frame length");
@@ -77,6 +82,10 @@ public final class GateDecoder {
                                         + (entity != null
                                                 ? entity
                                                 : context.entities().getOrDefault(id, ""));
+                        if ("ClientAvatar".equals(entity)
+                                || (entity == null
+                                        && "ClientAvatar".equals(context.entities().get(id))))
+                            context = context.mmo(MmoContext.empty());
                         context = context.entity(id, entity);
                         if (entity != null && !bytes(body, "info").isEmpty()) {
                             boolean initializesSalt =
@@ -93,8 +102,10 @@ public final class GateDecoder {
                                             supplied == null ? "0" : PackedValues.text(supplied);
                                     if (salt != null) context = context.salt(Direction.C2S, salt);
                                 }
-                                if (details.test(tag(direction, type)))
+                                if (details.test(tag(direction, type))) {
                                     payload = PackedValues.render(info);
+                                    typedPayload = DecodedValues.encode(info);
+                                }
                             }
                         }
                     }
@@ -115,7 +126,9 @@ public final class GateDecoder {
                         selector = index >= 0 ? "#" + index : method;
                         type = method == null ? null : catalog.rpc(direction, method);
                         if (!details.test(tag(direction, type))
-                                && !"set_send_rpc_salt".equals(method)) break;
+                                && !"set_send_rpc_salt".equals(method)
+                                && !MmoDecoder.contextMethod(method)
+                                && catalog.expansions(type).isEmpty()) break;
                         var raw = bytes(body, "parameters");
                         boolean opaque = type != null && type.input().size() > 1;
                         if (!raw.isEmpty() && !opaque) {
@@ -123,10 +136,22 @@ public final class GateDecoder {
                         } else {
                             input = opaque ? ValueFactory.newBinary(raw.toByteArray()) : null;
                         }
+                        typedPayload =
+                                input == null
+                                        ? com.google.gson.JsonNull.INSTANCE
+                                        : DecodedValues.encode(input);
                         payload =
                                 input instanceof Value v
                                         ? PackedValues.render(v)
                                         : "(no parameter bytes)";
+                        if (input instanceof Value v
+                                && (MmoDecoder.contextMethod(method)
+                                        || !catalog.expansions(type).isEmpty())) {
+                            var result = mmo.decode(direction, method, type, v, context.mmo());
+                            type = result.type();
+                            context = context.mmo(result.context());
+                            children = result.messages();
+                        }
                         if ("set_send_rpc_salt".equals(method) && input instanceof Value v) {
                             Value salt =
                                     v.isArrayValue() && v.asArrayValue().size() > 0
@@ -139,7 +164,7 @@ public final class GateDecoder {
                     }
                 }
                 if (details.test(tag(direction, type)) && (type != null || selector != null))
-                    args = bind(type, input);
+                    args = bind(catalog, type, input, typedArgs);
             }
         } catch (IOException | RuntimeException ex) {
             failure = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
@@ -155,14 +180,21 @@ public final class GateDecoder {
                 payload,
                 Collections.unmodifiableMap(args),
                 failure,
-                context);
+                context,
+                typedPayload,
+                Collections.unmodifiableMap(typedArgs),
+                children);
     }
 
     private static String tag(Direction direction, MessageCatalog.Type type) {
         return type == null ? direction.catalogName + "::Gate::Unknowns" : type.tag();
     }
 
-    private Map<String, String> bind(MessageCatalog.Type type, Object input) {
+    public static Map<String, String> bind(
+            MessageCatalog catalog,
+            MessageCatalog.Type type,
+            Object input,
+            Map<String, com.google.gson.JsonElement> typed) {
         var result = new LinkedHashMap<String, String>();
         String kind = input instanceof Value v && v.isArrayValue() ? "array" : "object";
         var mapped = new HashSet<Integer>();
@@ -175,16 +207,21 @@ public final class GateDecoder {
                 else if (path.getFirst().isNumber()) mapped.add(path.getFirst().getAsInt());
             }
             result.put(binding.name(), display(value));
+            typed.put(binding.name(), DecodedValues.encode(value));
         }
         if (input instanceof Value v && v.isArrayValue()) {
             for (int i = 0; i < v.asArrayValue().size(); i++)
-                if (!mapped.contains(i))
+                if (!mapped.contains(i)) {
                     result.put("[" + i + "] No mapping", display(v.asArrayValue().get(i)));
+                    typed.put(
+                            "[" + i + "] No mapping",
+                            DecodedValues.encode(v.asArrayValue().get(i)));
+                }
         }
         return result;
     }
 
-    private static Object resolve(Object value, List<JsonPrimitive> path) {
+    static Object resolve(Object value, List<JsonPrimitive> path) {
         for (var key : path) {
             if (value instanceof Message m) value = field(m, key.getAsString());
             else if (value instanceof Value v && v.isArrayValue() && key.isNumber()) {

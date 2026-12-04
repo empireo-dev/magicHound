@@ -1,5 +1,7 @@
 # HPMA Network Tools — project handoff
 
+> Historical research/design note. Current recording behavior is defined in [Capture sessions](MagicHound-Capture-Sessions.md): record all traffic into an explicitly selected, continuously saved SQLite `.mhs`, with group eyes controlling display only. Startup has no session open. Earlier ZIP export and hidden working-database proposals below are historical.
+
 **Date:** 26 November 2026  
 **Purpose:** Transfer the architecture discussion from the original ChatGPT chat into a new Work conversation with persistent project files.  
 **Status:** Early design; no implementation has been agreed to be complete. This handoff is the current design baseline, not a specification of every API or file format.

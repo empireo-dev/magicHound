@@ -28,6 +28,9 @@ final class LiveHistory {
         }
         long cost = cost(frame) + 2L * (detail.payload() == null ? 0 : detail.payload().length());
         for (var s : detail.arguments().values()) cost += 2L * s.length();
+        cost += 2L * detail.payloadValue().toString().length();
+        for (var v : detail.argumentValues().values()) cost += 2L * v.toString().length();
+        for (var child : detail.children()) cost += 2L * child.toString().length();
         frames.put(id, frame);
         detailed.put(id, new Detail(detail, cost));
         detailBytes += cost;

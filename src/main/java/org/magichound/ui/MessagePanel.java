@@ -18,8 +18,9 @@ final class MessagePanel extends VBox {
             DateTimeFormatter.ofPattern("HH:mm:ss.SSS").withZone(ZoneId.systemDefault());
     final String key;
     final TableView<MessageRow> table = new TableView<>();
-    final CheckBox track = new CheckBox("Track"), record = new CheckBox("Record");
+    final Label timestamp = new Label("—");
     final Label title;
+    final HBox header;
     private final FilteredList<MessageRow> items;
 
     MessagePanel(
@@ -27,10 +28,9 @@ final class MessagePanel extends VBox {
             ObservableList<MessageRow> rows,
             Consumer<MessageRow> select,
             Consumer<MessageRow> separate,
-            Runnable remove,
-            CatalogTree.Selection switches) {
+            Runnable remove) {
         this.key = key;
-        items = new FilteredList<>(rows, r -> DashboardPreset.includes(key, r.tag()));
+        items = new FilteredList<>(rows, r -> r.matches(key));
         table.setItems(items);
         String leaf = key.substring(key.lastIndexOf("::") < 0 ? 0 : key.lastIndexOf("::") + 2);
         if (key.equals("server_to_client::Gate") || key.equals("server_to_client"))
@@ -39,41 +39,36 @@ final class MessagePanel extends VBox {
             leaf = "Client → Gate";
         title = new Label(key.isEmpty() ? "All traffic" : leaf);
         title.setTooltip(new Tooltip(key.isEmpty() ? "All traffic" : key));
-        title.getStyleClass().add("section-title");
+        title.getStyleClass().add("panel-title");
+        title.setMinWidth(0);
         var close = new Button("×");
+        close.getStyleClass().add("panel-close");
+        close.setCursor(javafx.scene.Cursor.HAND);
+        close.setTooltip(new Tooltip("Close this view"));
         close.setOnAction(e -> remove.run());
+        timestamp.getStyleClass().add("panel-time");
+        timestamp.setMinWidth(Region.USE_PREF_SIZE);
         var spring = new Region();
         HBox.setHgrow(spring, Priority.ALWAYS);
-        track.setOnAction(e -> switches.set(key, false, track.isSelected(), false));
-        record.setOnAction(e -> switches.set(key, true, record.isSelected(), false));
-        var head = new HBox(8, title, spring, track, record, close);
-        head.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-        var indicator = column("", 25, r -> r.archived() ? "▤" : r.recorded() ? "●" : "");
-        indicator.setMaxWidth(30);
-        indicator.setCellFactory(
-                c ->
-                        new TableCell<>() {
-                            protected void updateItem(String value, boolean empty) {
-                                super.updateItem(value, empty);
-                                setText(empty ? null : value);
-                                setStyle(
-                                        "▤".equals(value)
-                                                ? "-fx-text-fill: lightgreen;"
-                                                : "-fx-text-fill: salmon;");
-                            }
-                        });
-        column("Time", 95, r -> TIME.format(r.time()));
-        column("Flow", 54, r -> r.direction() == org.magichound.gate.Direction.C2S ? "Out" : "In");
+        header = new HBox(5, title, spring, timestamp, close);
+        header.getStyleClass().add("panel-header");
+        header.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        directionColumn();
         column("Message", 170, MessageRow::label);
         column("Summary", 145, MessageRow::summary);
         table.setColumnResizePolicy(TableView.CONSTRAINED_RESIZE_POLICY_FLEX_LAST_COLUMN);
+        table.setMinSize(0, 0);
+        table.setFixedCellSize(24);
         table.setPlaceholder(new Label("Waiting for messages"));
         table.getSelectionModel()
                 .selectedItemProperty()
                 .addListener(
                         (o, a, b) -> {
+                            updateTime();
                             if (b != null) select.accept(b);
                         });
+        items.addListener((ListChangeListener<MessageRow>) change -> updateTime());
+        updateTime();
         table.setRowFactory(
                 view -> {
                     var row = new TableRow<MessageRow>();
@@ -87,26 +82,24 @@ final class MessagePanel extends VBox {
                             });
                     return row;
                 });
-        getChildren().addAll(head, table);
-        setSpacing(6);
+        getChildren().addAll(header, table);
+        setSpacing(2);
         VBox.setVgrow(table, Priority.ALWAYS);
-        setMinHeight(150);
+        setMinSize(0, 96);
         getStyleClass().add("traffic-panel");
     }
 
-    void switches(DashboardPreset preset, boolean writing) {
-        track.setSelected(!preset.untracked.contains(key));
-        record.setSelected(!preset.unrecorded.contains(key));
+    void switches(DashboardPreset preset) {
+        items.setPredicate(row -> row.matches(key) && preset.tracked(row));
         title.setOpacity(preset.tracked(key) ? 1 : .55);
-        pseudoClassStateChanged(javafx.css.PseudoClass.getPseudoClass("recording"), writing);
     }
 
     void orderControls(
             Runnable earlier, Runnable later, boolean canMoveEarlier, boolean canMoveLater) {
-        var previous = new MenuItem("Move panel earlier");
+        var previous = new MenuItem("Move view up");
         previous.setDisable(!canMoveEarlier);
         previous.setOnAction(e -> earlier.run());
-        var next = new MenuItem("Move panel later");
+        var next = new MenuItem("Move view down");
         next.setDisable(!canMoveLater);
         next.setOnAction(e -> later.run());
         title.setContextMenu(new ContextMenu(previous, next));
@@ -134,19 +127,65 @@ final class MessagePanel extends VBox {
         if (!items.isEmpty()) table.scrollTo(items.size() - 1);
     }
 
-    void resizeRows(int height, IntConsumer accept) {
-        var handle = new Region();
-        handle.setMinHeight(6);
-        handle.setCursor(javafx.scene.Cursor.V_RESIZE);
-        Tooltip.install(handle, new Tooltip("Drag to change panel height"));
-        final double[] start = {0};
-        handle.setOnMousePressed(e -> start[0] = e.getScreenY());
-        handle.setOnMouseReleased(
-                e -> {
-                    int change = (int) Math.round((e.getScreenY() - start[0]) / 100.0);
-                    if (change != 0) accept.accept(Math.clamp(height + change, 1, 16));
-                });
-        getChildren().add(handle);
+    private void updateTime() {
+        var selected = table.getSelectionModel().getSelectedItem();
+        var row = selected != null ? selected : items.isEmpty() ? null : items.getLast();
+        timestamp.setText(row == null ? "—" : TIME.format(row.time()));
+        timestamp.setTooltip(
+                row == null
+                        ? new Tooltip("No messages")
+                        : new Tooltip(
+                                (selected == null ? "Latest message: " : "Selected message: ")
+                                        + row.time()));
+    }
+
+    private void directionColumn() {
+        var direction = new TableColumn<MessageRow, org.magichound.gate.Direction>("");
+        direction.setMinWidth(26);
+        direction.setPrefWidth(26);
+        direction.setMaxWidth(26);
+        direction.setResizable(false);
+        direction.setSortable(false);
+        direction.setCellValueFactory(
+                v -> new javafx.beans.property.ReadOnlyObjectWrapper<>(v.getValue().direction()));
+        direction.setCellFactory(
+                column ->
+                        new TableCell<>() {
+                            private final javafx.scene.shape.SVGPath arrow =
+                                    new javafx.scene.shape.SVGPath();
+                            private final StackPane icon = new StackPane(arrow);
+
+                            {
+                                arrow.setContent("M1 5 H10 V1 L16 7 L10 13 V9 H1 Z");
+                                icon.setMinSize(18, 14);
+                                icon.setPrefSize(18, 14);
+                                icon.setMaxSize(18, 14);
+                                setAlignment(javafx.geometry.Pos.CENTER);
+                                getStyleClass().add("flow-cell");
+                            }
+
+                            @Override
+                            protected void updateItem(
+                                    org.magichound.gate.Direction value, boolean empty) {
+                                super.updateItem(value, empty);
+                                setText(null);
+                                setGraphic(null);
+                                setTooltip(null);
+                                setAccessibleText(null);
+                                if (empty || value == null) return;
+                                boolean incoming = value == org.magichound.gate.Direction.S2C;
+                                arrow.setRotate(incoming ? 0 : 180);
+                                arrow.getStyleClass().setAll(incoming ? "flow-in" : "flow-out");
+                                String description =
+                                        incoming
+                                                ? "Incoming: server → game"
+                                                : "Outgoing: game → server";
+                                setTooltip(new Tooltip(description));
+                                setAccessibleText(description);
+                                setGraphic(icon);
+                            }
+                        });
+        table.getColumns().add(direction);
     }
 
     private TableColumn<MessageRow, String> column(

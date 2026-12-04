@@ -64,6 +64,7 @@ public final class TrafficCapture implements AutoCloseable {
             flows.put(packet.stream(), flow);
         }
         flow.touched = System.nanoTime();
+        flow.lastTime = packet.time();
         // UDP has no close marker. Revalidate ownership on every datagram so a reused local
         // binding cannot keep authorizing traffic from another process.
         if (flow.context != null
@@ -145,10 +146,24 @@ public final class TrafficCapture implements AutoCloseable {
         if (flow.context == null) return;
         if (flow.context.gateSeed() != null)
             flow.context = flow.context.gate(flow.context.gateSeed(), key(flow.context.gateSeed()));
+        var matched = new ArrayList<>(flow.context.directKeys());
+        for (var direct : keys.directKeys()) {
+            if (eligible(flow, direct)
+                    && flows.values().stream().filter(f -> eligible(f, direct)).count() == 1
+                    && !matched.contains(direct)) matched.add(direct);
+        }
+        flow.context = flow.context.direct(matched);
         if (!flow.context.equals(flow.published)) {
             sink.context(flow.context);
             flow.published = flow.context;
         }
+    }
+
+    private static boolean eligible(Flow flow, DirectLinkKey key) {
+        return flow.context != null
+                && key.matches(flow.context)
+                && !key.timestamp().isBefore(flow.first.time().minusSeconds(2))
+                && !key.timestamp().isAfter(flow.lastTime.plusSeconds(2));
     }
 
     public void tick() throws Exception {
@@ -208,12 +223,14 @@ public final class TrafficCapture implements AutoCloseable {
         final WiresharkCapture.Packet first;
         final List<WiresharkCapture.Packet> pending = new ArrayList<>();
         TrafficContext context, published;
+        java.time.Instant lastTime;
         long touched = System.nanoTime();
         int size;
         boolean overflow;
 
         Flow(WiresharkCapture.Packet first) {
             this.first = first;
+            lastTime = first.time();
         }
     }
 }

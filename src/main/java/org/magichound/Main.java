@@ -14,12 +14,24 @@ public final class Main {
         try {
             run(args);
         } catch (Exception ex) {
-            System.err.println("Magic Hound: " + ex.getMessage());
+            if (args.length > 0 && args[0].equals("read"))
+                org.magichound.cli.AgentCli.error(
+                        ex,
+                        new java.io.PrintStream(
+                                System.err, true, java.nio.charset.StandardCharsets.UTF_8));
+            else System.err.println("Magic Hound: " + ex.getMessage());
             System.exit(1);
         }
     }
 
     static void run(String[] args) throws Exception {
+        if (args.length > 0 && args[0].equals("read")) {
+            org.magichound.cli.AgentCli.run(
+                    args,
+                    new java.io.PrintStream(
+                            System.out, true, java.nio.charset.StandardCharsets.UTF_8));
+            return;
+        }
         if (args.length == 0 || args[0].equals("gui")) {
             javafx.application.Application.launch(
                     Dashboard.class,
@@ -39,6 +51,7 @@ public final class Main {
                     magic-hound list SESSION.mhs
                     magic-hound inspect SESSION.mhs SEQUENCE
                     magic-hound reprocess SOURCE.mhs OUTPUT.mhs
+                    magic-hound read SESSION.mhs COMMAND [options]   agent analysis; read --help
 
                     sniff/pcap decrypt protected gateway traffic when a keylog is
                     available: pass a keylog file to pcap, or set HPMA_GATE_KEYLOG

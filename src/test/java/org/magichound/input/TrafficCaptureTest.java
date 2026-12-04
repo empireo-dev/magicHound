@@ -32,6 +32,101 @@ class TrafficCaptureTest {
                     s -> {},
                     warning -> fail(warning));
 
+    private String direct(String type, long pid) {
+        return "{\"v\":1,\"protocol\":\"hpma-direct\",\"seed\":1234567890123456789,"
+                + "\"key\":\"00112233445566778899aabbccddeeff00112233\",\"remote\":\""
+                + REMOTE
+                + "\","
+                + "\"transport\":\"KCP\",\"direct_type\":\""
+                + type
+                + "\",\"channel\":1,"
+                + "\"instance_uid\":\"instance\",\"avatar_id\":\"avatar\",\"server_entity\":\"entity\","
+                + "\"pid\":"
+                + pid
+                + ",\"time\":\"1970-01-01T00:00:00Z\"}";
+    }
+
+    @Test
+    void directKeysStaySeparateAndLateArrivalUpdatesConnection() throws Exception {
+        owners("UDP", LOCAL);
+        capture.accept(packet("space", false, 0, 0, new byte[] {1}, "UDP"));
+        assertTrue(keys.add(direct("SpaceDirect", 42)));
+        assertTrue(keys.keyForSeed(1234567890123456789L).isEmpty());
+        assertTrue(keys.keyForRemote(REMOTE).isEmpty());
+        capture.tick();
+        assertEquals(1, contexts.getLast().directKeys().size());
+        assertEquals("1234567890123456789", contexts.getLast().directKeys().getFirst().seed());
+        assertTrue(raw.getFirst().context().directKeys().isEmpty());
+        assertTrue(keys.add(direct("BattleDirect", 43)));
+        capture.tick();
+        assertEquals(1, contexts.getLast().directKeys().size());
+    }
+
+    @Test
+    void directKeyBeforePackets() throws Exception {
+        owners("UDP", LOCAL);
+        assertTrue(keys.add(direct("BattleDirect", 42)));
+        capture.accept(packet("battle", false, 0, 0, new byte[] {2}, "UDP"));
+        assertEquals(
+                "BattleDirect", raw.getFirst().context().directKeys().getFirst().direct_type());
+        assertFalse(
+                keys.add(
+                        direct("SpaceDirect", 42)
+                                .replace("00112233445566778899aabbccddeeff00112233", "aa")));
+    }
+
+    @Test
+    void ambiguousEndpointDoesNotAssignKeyToEitherFlow() throws Exception {
+        owners("UDP", LOCAL);
+        capture.accept(packet("a", false, 0, 0, new byte[] {1}, "UDP"));
+        capture.accept(packet("b", false, 0, 0, new byte[] {1}, "UDP"));
+        keys.add(direct("SpaceDirect", 42));
+        capture.tick();
+        assertTrue(contexts.stream().allMatch(c -> c.directKeys().isEmpty()));
+    }
+
+    @Test
+    void lateKeySurvivesSessionSave(@org.junit.jupiter.api.io.TempDir Path directory)
+            throws Exception {
+        owners("UDP", LOCAL);
+        capture.accept(packet("a", false, 0, 0, new byte[] {1}, "UDP"));
+        var file = directory.resolve("direct.mhs");
+        try (var store =
+                new org.magichound.session.SessionStore(directory.resolve("source.sqlite"))) {
+            var packet = raw.getFirst();
+            store.append(
+                    new org.magichound.session.MessageRow(
+                            1,
+                            Instant.EPOCH,
+                            "a",
+                            Direction.C2S,
+                            null,
+                            "UDP::Unknowns",
+                            "UDP datagram",
+                            "",
+                            true,
+                            false),
+                    new org.magichound.session.SessionStore.SavedFrame(
+                            packet.bytes(),
+                            org.magichound.gate.GateConnectionContext.empty(),
+                            packet.context(),
+                            new org.magichound.session.SessionStore.PacketMetadata(
+                                    0, 0, 0, "adapter", 1)));
+            keys.add(direct("SpaceDirect", 42));
+            capture.tick();
+            store.updateConnection(contexts.getLast());
+            store.save(file, new org.magichound.session.DashboardPreset());
+        }
+        try (var store =
+                org.magichound.session.SessionStore.open(file, directory.resolve("copy.sqlite"))
+                        .store()) {
+            assertTrue(store.frame(1).transport().directKeys().isEmpty());
+            assertEquals(
+                    "00112233445566778899aabbccddeeff00112233",
+                    store.latestConnection("a").directKeys().getFirst().key());
+        }
+    }
+
     @AfterEach
     void close() {
         capture.close();

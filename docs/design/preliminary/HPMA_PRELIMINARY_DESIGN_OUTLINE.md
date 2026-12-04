@@ -1,5 +1,7 @@
 # HPMA Network Tools — preliminary design outline
 
+> Historical research/design note. Current recording behavior is defined in [Capture sessions](MagicHound-Capture-Sessions.md): record all traffic into an explicitly selected, continuously saved SQLite `.mhs`, with group eyes controlling display only. Startup has no session open. Earlier ZIP export and hidden working-database proposals below are historical.
+
 This outline preserves the handoff as a starting reference. Its design choices, proposed formats, and sequencing are open for review. The proposed documentation tree at the end is historical. We will agree on the scope of the master document first, then create and link focused how-it-works documents as decisions are made.
 
 **Date:** 26 November 2026  

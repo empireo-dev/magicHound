@@ -19,7 +19,9 @@ class LiveContextTest {
         var catalog = new MessageCatalog();
         try (var workspace = new Workspace(dir, catalog)) {
             var file = dir.resolve("empty.mhs");
-            workspace.save(file);
+            try (var empty = org.magichound.session.SessionStore.memory()) {
+                empty.save(file, workspace.run.preset);
+            }
             var chunks = SyntheticRun.create(catalog, "live", Instant.EPOCH);
             workspace.run.tracking(false);
             // Through first half of indexed update_item; all prior setup is hidden.

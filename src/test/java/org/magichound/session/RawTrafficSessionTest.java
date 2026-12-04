@@ -93,14 +93,14 @@ class RawTrafficSessionTest {
     }
 
     @Test
-    void unknownSelectionsFilterUiAndRecordingWithoutLosingContext() throws Exception {
+    void unknownSelectionsOnlyFilterUiWithoutLosingRecordsOrContext() throws Exception {
         var catalog = new MessageCatalog();
         try (var run =
                 new CaptureSession(
                         catalog,
                         new SessionStore(dir.resolve("live.sqlite")),
                         new DashboardPreset())) {
-            run.preset.select("UDP", false, false);
+            run.preset.select("UDP", false);
             run.recording(true);
             assertTrue(run.accept(raw("UDP", new byte[] {1})).added().isEmpty());
             assertEquals(1, run.accept(raw("TCP", new byte[] {2})).added().size());
@@ -109,8 +109,8 @@ class RawTrafficSessionTest {
             run.connection(context("TCP").gate(77L, "aabb"));
             run.tracking(true);
             var update = run.accept(raw("TCP", new byte[] {4}));
-            assertFalse(update.added().getFirst().recorded());
-            assertEquals(1, run.recordedRows().size());
+            assertTrue(update.added().getFirst().recorded());
+            assertEquals(4, run.recordedRows().size());
             assertArrayEquals(new byte[] {4}, run.inspect(update.added().getFirst()).frame());
         }
     }
@@ -124,7 +124,7 @@ class RawTrafficSessionTest {
         assertEquals(List.of("Gate"), preset.panels);
         assertFalse(preset.tracked("client_to_server::Gate::entity_rpc::example"));
         assertFalse(preset.tracked("server_to_client::Gate::entity_rpc::example"));
-        preset.select("Gate::entity_rpc", false, true);
+        preset.select("Gate::entity_rpc", true);
         assertTrue(preset.tracked("client_to_server::Gate::entity_rpc::example"));
         assertTrue(preset.tracked("server_to_client::Gate::entity_rpc::example"));
         assertTrue(DashboardPreset.includes("Gate", "client_to_server::Gate::handshake"));

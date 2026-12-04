@@ -37,6 +37,10 @@ public final class GateFrameReader {
         }
     }
 
+    public boolean incomplete() {
+        return frame != null || length.position() != 0;
+    }
+
     public void finish() throws EOFException {
         if (frame != null || length.position() != 0)
             throw new EOFException("Incomplete Gate frame");

@@ -25,11 +25,28 @@ public final class MessageCatalog {
 
     public record Binding(String name, Map<String, List<JsonPrimitive>> sources) {}
 
+    public record Step(
+            String scheme,
+            String kind,
+            List<JsonPrimitive> path,
+            String output,
+            Integer next,
+            Integer message) {}
+
+    public record Entry(String label, Integer message, Integer next) {}
+
+    public record Expansion(
+            String name, List<JsonPrimitive> path, String cardinality, String output, int step) {}
+
     private record Data(
             List<Type> types,
             Map<String, Map<String, Integer>> methods,
             Map<String, List<String>> names,
-            Map<Integer, List<Binding>> bindings) {}
+            Map<Integer, List<Binding>> bindings,
+            Map<Integer, Step> steps,
+            Map<String, Map<String, Entry>> tables,
+            Map<Integer, List<Expansion>> expansions,
+            Map<String, Map<String, Integer>> scoped) {}
 
     private final Data data;
     private final Map<String, Descriptor> descriptors = new HashMap<>();
@@ -44,7 +61,9 @@ public final class MessageCatalog {
         for (Type type : data.types) {
             byId.put(type.id, type);
             var parts = type.tag.split("::");
-            if (!type.input.contains("rpc_arguments") && parts.length == 4)
+            if (parts.length == 4
+                    && parts[1].equals("Gate")
+                    && !type.input.contains("rpc_arguments"))
                 setup.put(parts[0] + "/" + parts[3], type);
         }
         try (var stream = resource("gateway.pb")) {
@@ -77,6 +96,26 @@ public final class MessageCatalog {
 
     public List<Type> types() {
         return data.types;
+    }
+
+    public Type type(Integer id) {
+        return byId.get(id);
+    }
+
+    public Step step(int id) {
+        return data.steps.get(id);
+    }
+
+    public Map<String, Entry> table(String name) {
+        return data.tables.getOrDefault(name, Map.of());
+    }
+
+    public List<Expansion> expansions(Type type) {
+        return type == null ? List.of() : data.expansions.getOrDefault(type.id(), List.of());
+    }
+
+    public Integer scoped(Direction direction, String method) {
+        return data.scoped.getOrDefault(direction.key(), Map.of()).get(method);
     }
 
     public Descriptor descriptor(String fullName) {

@@ -20,6 +20,14 @@ import java.util.concurrent.ConcurrentHashMap;
 public final class GateKeyLog implements Closeable {
     private final Map<Long, byte[]> bySeed = new ConcurrentHashMap<>();
     private final Map<String, byte[]> byRemote = new ConcurrentHashMap<>();
+    private final java.util.Set<DirectLinkKey> direct = ConcurrentHashMap.newKeySet();
+
+    public java.util.List<DirectLinkKey> directKeys() {
+        return direct.stream()
+                .sorted(java.util.Comparator.comparing(DirectLinkKey::timestamp))
+                .toList();
+    }
+
     private volatile int count;
     private volatile String listening;
     private DatagramSocket udp;
@@ -42,6 +50,28 @@ public final class GateKeyLog implements Closeable {
         if (line == null || line.isBlank()) return false;
         try {
             var obj = JsonParser.parseString(line).getAsJsonObject();
+            String protocol = obj.has("protocol") ? obj.get("protocol").getAsString() : "hpma-gate";
+            if (protocol.equals("hpma-direct")) {
+                var record = new Gson().fromJson(obj, DirectLinkKey.class);
+                if (record.v() != 1
+                        || record.pid() <= 0
+                        || record.channel() < 0
+                        || record.remote() == null
+                        || !record.remote().contains(":")
+                        || record.direct_type() == null
+                        || record.direct_type().isBlank()
+                        || record.instance_uid() == null
+                        || record.avatar_id() == null
+                        || record.server_entity() == null
+                        || !java.util.Set.of("TCP", "KCP", "KCP_FEC", "KCP-FEC")
+                                .contains(record.transport())
+                        || HexFormat.of().parseHex(record.key()).length != 20) return false;
+                new java.math.BigInteger(record.seed());
+                record.timestamp();
+                direct.add(record);
+                return true;
+            }
+            if (!protocol.equals("hpma-gate")) return false;
             var keyField = obj.get("key");
             if (keyField == null || keyField.isJsonNull()) return false;
             byte[] key = HexFormat.of().parseHex(keyField.getAsString().trim());

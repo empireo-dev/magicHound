@@ -29,9 +29,9 @@ class GateWorkflowTest {
     }
 
     @Test
-    void knownAndUnknownFramesSurviveSelectiveRecordingAndRandomAccess() throws Exception {
+    void allFramesSurviveViewFilteringAndRandomAccess() throws Exception {
         var preset = new DashboardPreset();
-        preset.select("server_to_client::Gate::entity_lifecycle", false, false);
+        preset.select("server_to_client::Gate::entity_lifecycle", false);
         var bundle = dir.resolve("selective.mhs");
         var rows = new ArrayList<MessageRow>();
         var originals = new HashMap<Long, byte[]>();
@@ -42,7 +42,8 @@ class GateWorkflowTest {
             session.finishInput();
             assertTrue(rows.stream().anyMatch(r -> r.direction() == Direction.C2S));
             assertFalse(rows.stream().anyMatch(r -> r.label().equals("create_entity")));
-            for (var row : rows) originals.put(row.sequence(), session.inspect(row).frame());
+            for (var row : session.recordedRows())
+                originals.put(row.sequence(), session.inspect(row).frame());
             session.save(bundle);
         }
         var opened = SessionStore.open(bundle, dir.resolve("reopened.sqlite"));
@@ -50,7 +51,10 @@ class GateWorkflowTest {
             var saved = session.recordedRows();
             assertEquals(
                     rows.stream().map(MessageRow::sequence).toList(),
-                    saved.stream().map(MessageRow::sequence).toList());
+                    saved.stream()
+                            .filter(session.preset::tracked)
+                            .map(MessageRow::sequence)
+                            .toList());
             for (var row : saved) {
                 assertTrue(row.archived());
                 assertArrayEquals(originals.get(row.sequence()), session.inspect(row).frame());
@@ -71,7 +75,7 @@ class GateWorkflowTest {
     }
 
     @Test
-    void pauseKeepsRoutingAndRestoresTrackingOnly() throws Exception {
+    void pausingTrackingKeepsRecordingAndRouting() throws Exception {
         try (var s =
                 new CaptureSession(
                         catalog,
@@ -82,11 +86,11 @@ class GateWorkflowTest {
             int cut = sample.size() - 8;
             for (var chunk : sample.subList(0, cut)) assertTrue(s.accept(chunk).added().isEmpty());
             s.tracking(true);
-            assertFalse(s.recording());
+            assertTrue(s.recording());
             var live = new ArrayList<MessageRow>();
             for (var chunk : sample.subList(cut, sample.size()))
                 live.addAll(s.accept(chunk).added());
-            assertTrue(s.recordedRows().isEmpty());
+            assertEquals(19, s.recordedRows().size());
             assertTrue(live.stream().anyMatch(r -> r.label().equals("update_item")));
         }
     }
